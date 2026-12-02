@@ -1,13 +1,14 @@
 import { Check, Circle, Loader2, MinusCircle, XCircle } from "lucide-react";
 import { STAGES, type StageState } from "../lib/store";
 import { Progress } from "./ui";
+import { t } from "../lib/i18n";
 
 export function StageList({ stages, running }: { stages: StageState[]; running: boolean }) {
   const doneCount = stages.filter((s) => s.status === "done" || s.status === "skipped").length;
   return (
     <div className="flex flex-col">
       <div className="mb-4 flex items-baseline justify-between">
-        <span className="label">Pipeline</span>
+        <span className="label">{t("Pipeline")}</span>
         <span className="font-mono text-[11px] text-muted tabular">{String(doneCount).padStart(2, "0")}/12</span>
       </div>
       <ol className="flex flex-col">
@@ -24,7 +25,7 @@ export function StageList({ stages, running }: { stages: StageState[]; running: 
               </div>
               <div className="min-w-0 flex-1">
                 <div className={`flex items-center justify-between gap-2 text-[13px] ${active ? "font-semibold text-ink" : s.status === "pending" ? "text-faint" : s.status === "skipped" ? "text-muted" : "text-soft"}`}>
-                  <span className="truncate">{STAGES[i]}</span>
+                  <span className="truncate">{t(STAGES[i])}</span>
                   {active && s.progress !== null && <span className="font-mono text-[11px] text-accent tabular">{Math.round(s.progress * 100)}%</span>}
                 </div>
                 {(active || s.status === "failed" || (s.message && s.status !== "pending")) && (

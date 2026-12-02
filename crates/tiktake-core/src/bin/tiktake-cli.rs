@@ -2,7 +2,7 @@
 //!
 //!   tiktake-cli discover <artist>
 //!   tiktake-cli generate --artist NAME [--local FILE]... [--out DIR] [--count N] [--min S] [--max S]
-//!                        [--style auto|energetic|cinematic|dark|closeups] [--audio original|mute|mix]
+//!                        [--orientation vertical|square|horizontal] [--style auto|energetic|cinematic|dark|closeups] [--audio original|mute|mix]
 //!                        [--music-dir DIR] [--no-remote] [--cancel-after SECS] [--db FILE]
 //!   tiktake-cli analyze <video>
 //!   tiktake-cli music <file-or-dir>
@@ -32,6 +32,7 @@ fn cancel_after(args: &[String]) -> Cancel {
 }
 
 fn main() -> anyhow::Result<()> {
+    tiktake_core::i18n::set_lang(&std::env::var("TIKTAKE_LANG").unwrap_or_else(|_| "en".into()));
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("discover") => {
@@ -137,7 +138,7 @@ fn main() -> anyhow::Result<()> {
                 Some(p) => Db::open(&PathBuf::from(p))?,
                 None => Db::in_memory()?,
             };
-            let mut settings = AppSettings { output_dir: arg(&args, "--out").unwrap_or_else(|| tmp.join("out").to_string_lossy().into()), ..Default::default() };
+            let mut settings = AppSettings { output_dir: arg(&args, "--out").unwrap_or_else(|| tmp.join("out").to_string_lossy().into()), language: std::env::var("TIKTAKE_LANG").unwrap_or_else(|_| "en".into()), ..Default::default() };
             if args.iter().any(|a| a == "--no-remote") {
                 settings.use_youtube = false;
                 settings.use_commons = false;
@@ -162,6 +163,9 @@ fn main() -> anyhow::Result<()> {
             }
             if let Some(n) = arg(&args, "--max").and_then(|s| s.parse().ok()) {
                 opts.max_duration = n;
+            }
+            if let Some(s) = arg(&args, "--orientation") {
+                opts.orientation = serde_json::from_value(serde_json::Value::String(s))?;
             }
             if let Some(s) = arg(&args, "--style") {
                 opts.style = serde_json::from_value(serde_json::Value::String(s))?;

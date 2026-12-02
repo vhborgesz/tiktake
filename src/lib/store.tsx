@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, onPipeline, type AppInfo, type AppSettings, type Highlight, type KeyStatus, type RunSummary, type SourceCandidate, type StageStatus } from "./api";
+import { resolveLang, setLang, t } from "./i18n";
 
 export const STAGES = [
   "Searching for artist", "Discovering videos", "Validating sources", "Collecting authorized footage", "Analyzing footage",
-  "Detecting highlights", "Selecting best moments", "Creating vertical clips", "Matching music", "Calculating Viral Score",
+  "Detecting highlights", "Selecting best moments", "Creating clips", "Matching music", "Calculating Viral Score",
   "Exporting results", "Completed",
 ];
 
@@ -61,7 +62,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     refreshInfo().catch(() => {});
-    api.getSettings().then(setSettings).catch(() => {});
+    api.getSettings().then((s) => { setLang(resolveLang(s.language)); setSettings(s); }).catch(() => {});
     api.keyStatus().then(setKeys).catch(() => {});
   }, [refreshInfo]);
 
@@ -87,9 +88,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
       if (e.type === "finished") {
         const s = e.summary;
-        if (s.status === "completed" && s.highlights > 0) toast(`${s.highlights} highlight(s) ready for ${s.artist}`, "ok");
-        else if (s.status === "cancelled") toast("Generation cancelled");
-        else if (s.status === "failed") toast(s.errors[s.errors.length - 1] || "Generation failed", "error");
+        if (s.status === "completed" && s.highlights > 0) toast(t("{n} highlight(s) ready for {artist}", { n: s.highlights, artist: s.artist }), "ok");
+        else if (s.status === "cancelled") toast(t("Generation cancelled"));
+        else if (s.status === "failed") toast(s.errors[s.errors.length - 1] || t("Generation failed"), "error");
       }
     });
     return () => { un.then((f) => f()); };
@@ -112,7 +113,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const saveSettings = useCallback(async (s: AppSettings) => {
-    setSettings(await api.saveSettings(s));
+    const saved = await api.saveSettings(s);
+    setLang(resolveLang(saved.language));
+    setSettings(saved);
     await refreshInfo();
   }, [refreshInfo]);
 

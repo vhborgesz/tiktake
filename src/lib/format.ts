@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 export const ts = (t: number) => {
   const s = Math.max(0, Math.floor(t));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -17,8 +18,9 @@ export const dirname = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
 export const join = (a: string, b: string) => (a.includes("\\") ? `${a.replace(/\\$/, "")}\\${b}` : `${a.replace(/\/$/, "")}/${b}`);
 export const pct = (v: number) => `${Math.round(v * 100)}%`;
 
-export const platformLabel: Record<string, string> = {
+const PLATFORMS: Record<string, string> = {
   youtube: "YouTube", wikimediaCommons: "Wikimedia Commons", internetArchive: "Internet Archive", directUrl: "Direct URL", localFile: "Your file",
 };
+export const platformLabel = (p: string) => t(PLATFORMS[p] ?? p);
 
 export const scoreTone = (s: number) => (s >= 80 ? "text-accent" : s >= 60 ? "text-ink" : "text-muted");

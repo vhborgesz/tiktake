@@ -12,7 +12,8 @@ Data: 2026-12-02 · Ambiente: contêiner Linux x86_64 (sem GPU), Rust 1.97, Node
 | Type-check + bundle do frontend (`npm run build`) | OK (JS 250 kB / 76 kB gzip) |
 | Crate desktop (`cargo build -p tiktake`) | Compila sem warnings |
 | App real (debug) sob Xvfb, fluxo GENERATE → RESULTS → CONVERT | OK, ver §3 |
-| Build Windows | **Não executado aqui** (ver §6). Workflow de CI pronto, não executado ainda |
+| Build Windows (GitHub Actions, `windows-latest`) | **OK**: testes, frontend, FFmpeg e instaladores NSIS/MSI ([run 46901999831](https://github.com/vhborgesz/tiktake/actions/runs/46901999831)) |
+| Formato 16:9, interface pt-BR, teste da chave do YouTube | OK, ver §7 |
 
 ## 1. Testes unitários
 
@@ -22,7 +23,7 @@ Data: 2026-12-02 · Ambiente: contêiner Linux x86_64 (sem GPU), Rust 1.97, Node
 |---|---|
 | `analysis::frame::flat_vs_detailed` | Métricas de nitidez/contraste distinguem quadro liso de quadro detalhado |
 | `analysis::frame::tracks_skin_on_right` | O centro do crop segue um sujeito à direita (> 0,78) |
-| `crop::sizes` | Tamanho de saída 9:16 com limite de upscale de 1,8× |
+| `crop::sizes` | Tamanho de saída 9:16 e 16:9 com limite de upscale de 1,8× |
 | `crop::expr` | Expressão `crop` por partes com vírgulas escapadas |
 | `discovery::matching` | Normalização e correspondência do nome do artista |
 | `discovery::queries::plan_is_specific_and_interleaved` | Plano de buscas específico e intercalado por categoria |
@@ -96,8 +97,23 @@ Conduzido com `xdotool` no binário real, sem dados simulados. Configuração de
 ## 6. Build Windows
 
 * A compilação cruzada (`cargo xwin`) falhou porque a rede deste ambiente bloqueia o download do SDK/CRT do MSVC (`aka.ms` → 403 do proxy). Mesmo que funcionasse, geraria um `.exe` sem teste em Windows real.
-* `.github/workflows/windows-build.yml` compila em `windows-latest`: frontend, testes do núcleo, download do FFmpeg (`scripts/fetch-ffmpeg.ps1`) e `tauri build` → instaladores NSIS e MSI como artefatos. **Esse workflow ainda não foi executado**; a primeira execução no GitHub é o teste real do build Windows.
+* `.github/workflows/windows-build.yml` compila em `windows-latest`: frontend, testes do núcleo, download do FFmpeg (`scripts/fetch-ffmpeg.ps1`) e `tauri build` → instaladores NSIS e MSI como artefatos. A primeira execução ([run 46901999831](https://github.com/vhborgesz/tiktake/actions/runs/46901999831)) **passou** em 14 min. Em tags `v*`, o workflow também publica os instaladores numa Release do GitHub.
+* O build compila e empacota no Windows, mas a interface **ainda não foi aberta numa máquina Windows real** por mim; o primeiro uso em Windows é o teste final.
 * Código específico de Windows: `CREATE_NO_WINDOW` nos subprocessos do FFmpeg, `windows_subsystem = "windows"` em release, keyring `windows-native`.
+
+## 7. Segunda rodada: 16:9, pt-BR e chave do YouTube
+
+| Caso | Resultado |
+|---|---|
+| CLI `--orientation horizontal`, fonte 1280×720 | 1920×1080, modo `Native` (sem crop) |
+| CLI `--orientation horizontal`, fonte vertical 1080×1920 | 1920×1080, modo `FitBlur`: quadro inteiro centralizado sobre fundo desfocado (conferido visualmente), em vez de um crop que manteria só ~32% da altura |
+| App real, formato 16:9 escolhido no seletor rápido da tela Gerar | 3 de 3 highlights em 1920×1080 (Viral Score 77, 66, 65); a grade de Resultados muda para cartões horizontais |
+| Interface em pt-BR (idioma "Português (Brasil)") | Todas as telas em português, incluindo etapas do pipeline, mensagens do backend, justificativas, tags e categorias de música; o build falha se faltar tradução (`check-i18n`: 288 textos) |
+| Idioma "Sistema" | Segue o idioma do sistema operacional (pt* → pt-BR, outros → inglês) |
+| Chave do YouTube inválida → Salvar | Chave guardada (mascarada `••••0000`), teste automático: "A chave é inválida… [badRequest]". Chave removida depois |
+| Chave do YouTube válida | **Não testada** (não há chave neste ambiente) |
+
+Textos gerados antes de trocar o idioma (notas e justificativas) continuam no idioma em que foram criados. Rótulos de score, tags e categorias são traduzidos na exibição, então funcionam também para highlights antigos.
 
 ## Limitações conhecidas
 
@@ -111,4 +127,4 @@ Conduzido com `xdotool` no binário real, sem dados simulados. Configuração de
 
 ## Capturas de tela
 
-Tiradas do app real durante o teste da §3 (mídia sintética): [`docs/screenshots/`](screenshots/). A captura de Settings é anterior à correção do tema dos `<select>` (§4.6). As capturas de Generate, pipeline e Results usam o build debug. O build release (`tauri build --no-bundle`) também foi aberto e carregou o frontend embutido sem servidor de desenvolvimento.
+Tiradas do app real durante os testes das §3 e §7 (mídia sintética): [`docs/screenshots/`](screenshots/). As capturas `08`–`10` mostram a interface em pt-BR e os cortes 16:9. A captura de Settings é anterior à correção do tema dos `<select>` (§4.6). As capturas de Generate, pipeline e Results usam o build debug. O build release (`tauri build --no-bundle`) também foi aberto e carregou o frontend embutido sem servidor de desenvolvimento.

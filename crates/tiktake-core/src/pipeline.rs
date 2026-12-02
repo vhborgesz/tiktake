@@ -66,6 +66,7 @@ fn safe_name(s: &str) -> String {
 
 /// Run the full pipeline. Never panics on source failures; returns the final summary.
 pub fn run(ctx: &Context, run_id: &str, opts: GenerateOptions, cancel: &Cancel, emit: &dyn Fn(PipelineEvent)) -> RunSummary {
+    crate::i18n::set_lang(&ctx.settings.language);
     let started = chrono::Local::now();
     let mut rep = Reporter {
         run_id: run_id.into(),
@@ -86,7 +87,7 @@ pub fn run(ctx: &Context, run_id: &str, opts: GenerateOptions, cancel: &Cancel, 
         Ok(()) => rep.summary.status = "completed".into(),
         Err(e) if is_cancel_error(&e) => {
             rep.summary.status = "cancelled".into();
-            rep.log("warn", "Run cancelled by user");
+            rep.log("warn", crate::i18n::t("Run cancelled by user", "Execução cancelada pelo usuário"));
         }
         Err(e) => {
             rep.summary.status = "failed".into();
@@ -107,21 +108,21 @@ struct Collected {
 fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: &Cancel, started: chrono::DateTime<chrono::Local>) -> anyhow::Result<()> {
     let artist = opts.artist.trim().to_string();
     if artist.is_empty() && opts.local_files.is_empty() {
-        anyhow::bail!("Type an artist name (or add your own footage).");
+        anyhow::bail!(crate::i18n::t("Type an artist name (or add your own footage).", "Digite o nome de um artista (ou adicione seu próprio footage)."));
     }
     let (min_d, max_d) = (opts.min_duration.clamp(3.0, 180.0), opts.max_duration.clamp(3.0, 180.0).max(opts.min_duration));
     ffmpeg::tools()?; // fail early with a clear message when FFmpeg is missing
 
     // 0 — Searching for artist (query planning)
-    rep.stage(0, StageStatus::Running, None, format!("Planning searches for {artist}"));
+    rep.stage(0, StageStatus::Running, None, tr!("Planning searches for {artist}", "Planejando buscas para {artist}"));
     let year: i32 = started.format("%Y").to_string().parse().unwrap_or(2026);
     let plan = discovery::queries::build(&artist, &opts.categories, year);
-    rep.log("info", format!("{} targeted queries planned, e.g. \"{}\"", plan.len(), plan.first().map(|p| p.query.as_str()).unwrap_or("")));
-    rep.stage(0, StageStatus::Done, Some(1.0), format!("{} targeted queries", plan.len()));
+    rep.log("info", tr!("{} targeted queries planned, e.g. \"{}\"", "{} buscas direcionadas planejadas, ex.: \"{}\"", plan.len(), plan.first().map(|p| p.query.as_str()).unwrap_or("")));
+    rep.stage(0, StageStatus::Done, Some(1.0), tr!("{} targeted queries", "{} buscas direcionadas", plan.len()));
     cancel.check()?;
 
     // 1 — Discovering videos
-    rep.stage(1, StageStatus::Running, Some(0.0), "Searching sources");
+    rep.stage(1, StageStatus::Running, Some(0.0), crate::i18n::t("Searching sources", "Buscando fontes"));
     let dcfg = DiscoveryConfig {
         youtube_api_key: ctx.youtube_key.clone(),
         max_youtube_queries: ctx.settings.max_youtube_queries,
@@ -139,11 +140,11 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
     }
     let mut cands = report.candidates;
     rep.summary.sources_found = cands.len();
-    rep.stage(1, StageStatus::Done, Some(1.0), format!("{} source(s) found", cands.len()));
+    rep.stage(1, StageStatus::Done, Some(1.0), tr!("{} source(s) found", "{} fonte(s) encontrada(s)", cands.len()));
     cancel.check()?;
 
     // 2 — Validating sources
-    rep.stage(2, StageStatus::Running, Some(0.0), "Checking availability, format and permissions");
+    rep.stage(2, StageStatus::Running, Some(0.0), crate::i18n::t("Checking availability, format and permissions", "Verificando disponibilidade, formato e permissões"));
     let n = cands.len().max(1);
     for i in 0..cands.len() {
         cancel.check()?;
@@ -161,9 +162,9 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
                 }
             }
         } else if cands[i].validation.is_none() {
-            cands[i].validation = Some("Not validated: not authorized for processing.".into());
+            cands[i].validation = Some(crate::i18n::t("Not validated: not authorized for processing.", "Não validado: sem autorização para processamento.").into());
         }
-        rep.stage(2, StageStatus::Running, Some((i + 1) as f32 / n as f32), format!("Validated {}", cands[i].title));
+        rep.stage(2, StageStatus::Running, Some((i + 1) as f32 / n as f32), tr!("Validated {}", "Validado: {}", cands[i].title));
     }
     let processable = cands.iter().filter(|c| c.processability == Processability::Processable).count();
     rep.summary.sources_processable = processable;
@@ -174,24 +175,24 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
     for c in cands.iter().filter(|c| c.processability == Processability::Unavailable && matches!(c.platform, Platform::LocalFile | Platform::DirectUrl)) {
         rep.log("warn", format!("Skipped \"{}\": {}", c.title, c.validation.clone().unwrap_or_default()));
     }
-    rep.stage(2, StageStatus::Done, Some(1.0), format!("{processable} processable · {preview} preview-only · {unverified} unverified · {unavailable} unavailable"));
+    rep.stage(2, StageStatus::Done, Some(1.0), tr!("{processable} processable · {preview} preview-only · {unverified} unverified · {unavailable} unavailable", "{processable} processáveis · {preview} só preview · {unverified} não verificadas · {unavailable} indisponíveis"));
 
     if processable == 0 {
         let preview = cands.iter().filter(|c| c.processability == Processability::PreviewOnly).count();
         let with_ts = cands.iter().filter(|c| !c.suggested_timestamps.is_empty()).count();
-        rep.note(format!(
-            "No authorized footage to process. {preview} source(s) are available for preview only{}. Add your own files or a licensed source to generate MP4 highlights.",
-            if with_ts > 0 { format!(" ({with_ts} with suggested timestamps from chapters)") } else { String::new() }
+        rep.note(tr!(
+            "No authorized footage to process. {preview} source(s) are available for preview only{}. Add your own files or a licensed source to generate MP4 highlights.", "Nenhum footage autorizado para processar. {preview} fonte(s) disponível(is) só para preview{}. Adicione seus próprios arquivos ou uma fonte licenciada para gerar highlights em MP4.",
+            if with_ts > 0 { tr!(" ({with_ts} with suggested timestamps from chapters)", " ({with_ts} com timestamps sugeridos pelos capítulos)") } else { String::new() }
         ));
         for i in 3..11 {
-            rep.stage(i, StageStatus::Skipped, None, "No authorized footage");
+            rep.stage(i, StageStatus::Skipped, None, crate::i18n::t("No authorized footage", "Nenhum footage autorizado"));
         }
-        rep.stage(11, StageStatus::Done, Some(1.0), "Completed — sources listed for preview only");
+        rep.stage(11, StageStatus::Done, Some(1.0), crate::i18n::t("Completed — sources listed for preview only", "Concluído — fontes listadas só para preview"));
         return Ok(());
     }
 
     // 3 — Collecting authorized footage
-    rep.stage(3, StageStatus::Running, Some(0.0), "Collecting authorized files");
+    rep.stage(3, StageStatus::Running, Some(0.0), crate::i18n::t("Collecting authorized files", "Coletando arquivos autorizados"));
     let queue = sources::priority_queue(&cands, opts.max_sources.max(1));
     let mut collected: Vec<Collected> = Vec::new();
     let qn = queue.len().max(1) as f32;
@@ -203,22 +204,22 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
         match r {
             Ok(p) => collected.push(Collected { source: cands[i].clone(), path: p }),
             Err(e) if is_cancel_error(&e) => return Err(e),
-            Err(e) => rep.error(format!("Could not collect \"{title}\": {e:#}")),
+            Err(e) => rep.error(tr!("Could not collect \"{title}\": {e:#}", "Não foi possível coletar \"{title}\": {e:#}")),
         }
     }
     let _ = ctx.db.save_sources(&rep.run_id, &cands);
     if collected.is_empty() {
         for i in 4..11 {
-            rep.stage(i, StageStatus::Skipped, None, "No footage collected");
+            rep.stage(i, StageStatus::Skipped, None, crate::i18n::t("No footage collected", "Nenhum footage coletado"));
         }
-        rep.stage(3, StageStatus::Failed, None, "No file could be collected");
-        rep.stage(11, StageStatus::Done, Some(1.0), "Completed without highlights");
+        rep.stage(3, StageStatus::Failed, None, crate::i18n::t("No file could be collected", "Nenhum arquivo pôde ser coletado"));
+        rep.stage(11, StageStatus::Done, Some(1.0), crate::i18n::t("Completed without highlights", "Concluído sem highlights"));
         return Ok(());
     }
-    rep.stage(3, StageStatus::Done, Some(1.0), format!("{} file(s) ready", collected.len()));
+    rep.stage(3, StageStatus::Done, Some(1.0), tr!("{} file(s) ready", "{} arquivo(s) pronto(s)", collected.len()));
 
     // 4 — Analyzing footage
-    rep.stage(4, StageStatus::Running, Some(0.0), "Extracting frames and measuring");
+    rep.stage(4, StageStatus::Running, Some(0.0), crate::i18n::t("Extracting frames and measuring", "Extraindo frames e medindo"));
     let aspect = opts.orientation.aspect();
     let mut analyses: Vec<(usize, VideoAnalysis)> = Vec::new();
     let total_dur: f64 = collected.iter().map(|c| c.source.duration_sec.unwrap_or(60.0).max(1.0)).sum();
@@ -228,44 +229,44 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
         let d = c.source.duration_sec.unwrap_or(60.0).max(1.0);
         let title = c.source.title.clone();
         let r = analysis::analyze(&c.path, aspect, cancel, |p| {
-            rep.stage(4, StageStatus::Running, Some(((done_dur + d * p as f64) / total_dur) as f32), format!("Analyzing {title}"))
+            rep.stage(4, StageStatus::Running, Some(((done_dur + d * p as f64) / total_dur) as f32), tr!("Analyzing {title}", "Analisando {title}"))
         });
         done_dur += d;
         match r {
             Ok(a) => {
-                rep.log("info", format!("{}: {} frames @ {} fps, {} scene cuts, audio: {}", title, a.frames.len(), a.fps, a.cuts.len(), if a.audio.is_empty() { "none" } else { "yes" }));
+                rep.log("info", tr!("{}: {} frames @ {} fps, {} scene cuts, audio: {}", "{}: {} frames @ {} fps, {} cortes de cena, áudio: {}", title, a.frames.len(), a.fps, a.cuts.len(), if a.audio.is_empty() { "none" } else { "yes" }));
                 analyses.push((ci, a));
             }
             Err(e) if is_cancel_error(&e) => return Err(e),
-            Err(e) => rep.error(format!("Analysis failed for \"{title}\": {e:#}")),
+            Err(e) => rep.error(tr!("Analysis failed for \"{title}\": {e:#}", "Falha na análise de \"{title}\": {e:#}")),
         }
     }
     rep.summary.sources_processed = analyses.len();
-    rep.stage(4, StageStatus::Done, Some(1.0), format!("{} video(s) analysed", analyses.len()));
+    rep.stage(4, StageStatus::Done, Some(1.0), tr!("{} video(s) analysed", "{} vídeo(s) analisado(s)", analyses.len()));
 
     // 5 — Detecting highlights
-    rep.stage(5, StageStatus::Running, Some(0.0), "Scoring candidate windows");
+    rep.stage(5, StageStatus::Running, Some(0.0), crate::i18n::t("Scoring candidate windows", "Pontuando trechos candidatos"));
     let mut all: Vec<Candidate> = Vec::new();
     let an = analyses.len().max(1) as f32;
     for (k, (ci, a)) in analyses.iter().enumerate() {
         cancel.check()?;
         let c = highlights::candidates(a, *ci, min_d, max_d, opts.style);
         let ok = c.iter().filter(|x| x.rejected.is_none()).count();
-        rep.log("info", format!("{}: {} windows evaluated, {} pass the quality bar", collected[*ci].source.title, c.len(), ok));
+        rep.log("info", tr!("{}: {} windows evaluated, {} pass the quality bar", "{}: {} trechos avaliados, {} passam no filtro de qualidade", collected[*ci].source.title, c.len(), ok));
         all.extend(c);
-        rep.stage(5, StageStatus::Running, Some((k + 1) as f32 / an), "Scoring candidate windows");
+        rep.stage(5, StageStatus::Running, Some((k + 1) as f32 / an), crate::i18n::t("Scoring candidate windows", "Pontuando trechos candidatos"));
     }
     let passing = all.iter().filter(|c| c.rejected.is_none()).count();
-    rep.stage(5, StageStatus::Done, Some(1.0), format!("{passing} candidate moments above the quality bar"));
+    rep.stage(5, StageStatus::Done, Some(1.0), tr!("{passing} candidate moments above the quality bar", "{passing} momentos candidatos acima do filtro de qualidade"));
 
     // 6 — Selecting best moments (+ optional AI re-ranking)
-    rep.stage(6, StageStatus::Running, None, "Selecting diverse best moments");
+    rep.stage(6, StageStatus::Running, None, crate::i18n::t("Selecting diverse best moments", "Selecionando os melhores momentos, com variedade"));
     let pool = if ctx.ai.is_some() && opts.use_ai { opts.count * 2 } else { opts.count };
     let mut chosen = highlights::select(all, pool);
     let mut ai_notes: Vec<Option<String>> = vec![None; chosen.len()];
     if let (Some(cfg), true) = (&ctx.ai, opts.use_ai) {
         let budget = cfg.max_requests.min(chosen.len());
-        rep.log("info", format!("AI re-ranking {} candidate(s) with {} (max {} requests)", budget, cfg.model, cfg.max_requests));
+        rep.log("info", tr!("AI re-ranking {} candidate(s) with {} (max {} requests)", "Reavaliando {} candidato(s) com IA ({}, máx. {} requisições)", budget, cfg.model, cfg.max_requests));
         for (k, c) in chosen.iter_mut().enumerate().take(budget) {
             cancel.check()?;
             let src = &collected[c.source].path;
@@ -277,9 +278,9 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
                     c.metrics.score = 0.7 * c.metrics.score + 0.3 * v.score();
                     ai_notes[k] = Some(v.note.clone());
                 }
-                Err(e) => rep.error(format!("AI rating skipped: {e:#}")),
+                Err(e) => rep.error(tr!("AI rating skipped: {e:#}", "Avaliação por IA ignorada: {e:#}")),
             }
-            rep.stage(6, StageStatus::Running, Some((k + 1) as f32 / budget.max(1) as f32), "AI re-ranking");
+            rep.stage(6, StageStatus::Running, Some((k + 1) as f32 / budget.max(1) as f32), crate::i18n::t("AI re-ranking", "Reavaliação por IA"));
         }
         let mut idx: Vec<usize> = (0..chosen.len()).collect();
         idx.sort_by(|a, b| chosen[*b].metrics.score.partial_cmp(&chosen[*a].metrics.score).unwrap());
@@ -288,18 +289,18 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
         ai_notes = idx.iter().map(|&i| ai_notes[i].clone()).collect();
     }
     if chosen.is_empty() {
-        rep.note("No moment reached the quality bar — no clips were generated rather than delivering weak cuts.".to_string());
+        rep.note(crate::i18n::t("No moment reached the quality bar — no clips were generated rather than delivering weak cuts.", "Nenhum momento atingiu o filtro de qualidade — nenhum clipe foi gerado, em vez de entregar cortes fracos.").to_string());
         for i in 7..11 {
-            rep.stage(i, StageStatus::Skipped, None, "No moment above the quality bar");
+            rep.stage(i, StageStatus::Skipped, None, crate::i18n::t("No moment above the quality bar", "Nenhum momento acima do filtro de qualidade"));
         }
-        rep.stage(6, StageStatus::Done, Some(1.0), "0 moments selected");
-        rep.stage(11, StageStatus::Done, Some(1.0), "Completed without highlights");
+        rep.stage(6, StageStatus::Done, Some(1.0), crate::i18n::t("0 moments selected", "0 momentos selecionados"));
+        rep.stage(11, StageStatus::Done, Some(1.0), crate::i18n::t("Completed without highlights", "Concluído sem highlights"));
         return Ok(());
     }
     if chosen.len() < opts.count {
-        rep.note(format!("Only {} moment(s) met the quality bar (requested {}). Weak cuts were not used to fill the gap.", chosen.len(), opts.count));
+        rep.note(tr!("Only {} moment(s) met the quality bar (requested {}). Weak cuts were not used to fill the gap.", "Só {} momento(s) atingiram o filtro de qualidade (pedidos: {}). Cortes fracos não foram usados para completar.", chosen.len(), opts.count));
     }
-    rep.stage(6, StageStatus::Done, Some(1.0), format!("{} moment(s) selected", chosen.len()));
+    rep.stage(6, StageStatus::Done, Some(1.0), tr!("{} moment(s) selected", "{} momento(s) selecionado(s)", chosen.len()));
 
     // Output folder
     let out_root = opts.output_dir.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| ctx.settings.output_dir.clone());
@@ -312,12 +313,12 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
     let music_for = |c: &Candidate| music::recommend(&c.metrics, c.end - c.start, opts.style, &tracks, 3);
 
     // 7 — Creating vertical clips
-    rep.stage(7, StageStatus::Running, Some(0.0), "Rendering clips");
+    rep.stage(7, StageStatus::Running, Some(0.0), crate::i18n::t("Rendering clips", "Renderizando clipes"));
     let mut rendered: Vec<(usize, PathBuf, crop::CropPlan)> = Vec::new();
     let total_render: f64 = chosen.iter().map(|c| c.end - c.start).sum();
     let mut done_render = 0.0;
     if opts.audio_mode == AudioMode::MixRecommended && !tracks.iter().any(|t| t.path.is_some()) {
-        rep.note("Music mix requested but your local music library is empty — clips keep their original audio.".to_string());
+        rep.note(crate::i18n::t("Music mix requested but your local music library is empty — clips keep their original audio.", "Mixagem de música pedida, mas sua biblioteca local está vazia — os clipes mantêm o áudio original.").to_string());
     }
     for (k, c) in chosen.iter().enumerate() {
         cancel.check()?;
@@ -341,7 +342,7 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
             output: &out,
         };
         let dur = c.end - c.start;
-        let r = render::render(&job, cancel, |p| rep.stage(7, StageStatus::Running, Some(((done_render + dur * p as f64) / total_render) as f32), format!("Rendering clip {}/{}", k + 1, chosen.len())));
+        let r = render::render(&job, cancel, |p| rep.stage(7, StageStatus::Running, Some(((done_render + dur * p as f64) / total_render) as f32), tr!("Rendering clip {}/{}", "Renderizando clipe {}/{}", k + 1, chosen.len())));
         done_render += dur;
         match r {
             Ok(()) => rendered.push((k, out, plan)),
@@ -351,27 +352,27 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&out);
-                rep.error(format!("Render failed for clip {}: {e:#}", k + 1));
+                rep.error(tr!("Render failed for clip {}: {e:#}", "Falha ao renderizar o clipe {}: {e:#}", k + 1));
             }
         }
     }
     if rendered.is_empty() {
-        rep.stage(7, StageStatus::Failed, None, "No clip could be rendered");
+        rep.stage(7, StageStatus::Failed, None, crate::i18n::t("No clip could be rendered", "Nenhum clipe pôde ser renderizado"));
         for i in 8..11 {
-            rep.stage(i, StageStatus::Skipped, None, "No clips");
+            rep.stage(i, StageStatus::Skipped, None, crate::i18n::t("No clips", "Sem clipes"));
         }
-        rep.stage(11, StageStatus::Done, Some(1.0), "Completed with errors");
+        rep.stage(11, StageStatus::Done, Some(1.0), crate::i18n::t("Completed with errors", "Concluído com erros"));
         return Ok(());
     }
-    rep.stage(7, StageStatus::Done, Some(1.0), format!("{} clip(s) rendered", rendered.len()));
+    rep.stage(7, StageStatus::Done, Some(1.0), tr!("{} clip(s) rendered", "{} clipe(s) renderizado(s)", rendered.len()));
 
     // 8 — Matching music
-    rep.stage(8, StageStatus::Running, None, "Matching your music library");
+    rep.stage(8, StageStatus::Running, None, crate::i18n::t("Matching your music library", "Comparando com sua biblioteca de músicas"));
     let music_recs: Vec<Vec<MusicRecommendation>> = rendered.iter().map(|(k, _, _)| music_for(&chosen[*k])).collect();
-    rep.stage(8, StageStatus::Done, Some(1.0), if tracks.is_empty() { "No music library yet — add tracks in Settings".to_string() } else { format!("Compared against {} track(s)", tracks.len()) });
+    rep.stage(8, StageStatus::Done, Some(1.0), if tracks.is_empty() { crate::i18n::t("No music library yet — add tracks in Settings", "Ainda não há biblioteca de músicas — adicione faixas em Configurações").to_string() } else { tr!("Compared against {} track(s)", "Comparado com {} faixa(s)", tracks.len()) });
 
     // 9 — Viral Score
-    rep.stage(9, StageStatus::Running, None, "Scoring");
+    rep.stage(9, StageStatus::Running, None, crate::i18n::t("Scoring", "Pontuando"));
     let mut hls: Vec<Highlight> = Vec::new();
     for (j, (k, out, plan)) in rendered.iter().enumerate() {
         let c = &chosen[*k];
@@ -410,10 +411,10 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
             created_at: chrono::Local::now().to_rfc3339(),
         });
     }
-    rep.stage(9, StageStatus::Done, Some(1.0), "Scores computed (internal estimate)");
+    rep.stage(9, StageStatus::Done, Some(1.0), crate::i18n::t("Scores computed (internal estimate)", "Scores calculados (estimativa interna)"));
 
     // 10 — Exporting results
-    rep.stage(10, StageStatus::Running, Some(0.0), "Thumbnails and manifest");
+    rep.stage(10, StageStatus::Running, Some(0.0), crate::i18n::t("Thumbnails and manifest", "Miniaturas e manifesto"));
     let hn = hls.len() as f32;
     for (i, h) in hls.iter_mut().enumerate() {
         let thumb = Path::new(&h.file_path).with_extension("jpg");
@@ -425,12 +426,12 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
         }
         ctx.db.save_highlight(h)?;
         (rep.emit)(PipelineEvent::Highlight { run_id: rep.run_id.clone(), highlight: h.clone() });
-        rep.stage(10, StageStatus::Running, Some((i + 1) as f32 / hn), "Saving");
+        rep.stage(10, StageStatus::Running, Some((i + 1) as f32 / hn), crate::i18n::t("Saving", "Salvando"));
     }
     write_manifest(&out_dir, &rep.summary, &hls)?;
     rep.summary.highlights = hls.len();
-    rep.stage(10, StageStatus::Done, Some(1.0), format!("Saved to {}", out_dir.display()));
-    rep.stage(11, StageStatus::Done, Some(1.0), format!("{} highlight(s) ready", hls.len()));
+    rep.stage(10, StageStatus::Done, Some(1.0), tr!("Saved to {}", "Salvo em {}", out_dir.display()));
+    rep.stage(11, StageStatus::Done, Some(1.0), tr!("{} highlight(s) ready", "{} highlight(s) pronto(s)", hls.len()));
     Ok(())
 }
 
@@ -439,7 +440,7 @@ fn write_manifest(dir: &Path, s: &RunSummary, hls: &[Highlight]) -> anyhow::Resu
         "app": "TikTake",
         "artist": s.artist,
         "createdAt": s.started_at,
-        "viralScoreDisclaimer": viral::DISCLAIMER,
+        "viralScoreDisclaimer": viral::disclaimer(),
         "highlights": hls,
     });
     std::fs::write(dir.join("tiktake_manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
@@ -511,16 +512,16 @@ fn import_music_folder(ctx: &Context, rep: &mut Reporter, cancel: &Cancel) -> an
     if new.is_empty() {
         return Ok(());
     }
-    rep.log("info", format!("Analysing {} new track(s) from the music folder", new.len()));
+    rep.log("info", tr!("Analysing {} new track(s) from the music folder", "Analisando {} faixa(s) nova(s) da pasta de músicas", new.len()));
     let mut ok = 0;
     for p in &new {
         cancel.check()?;
         match music::analyze_track(p, cancel) {
             Ok(t) => { let _ = ctx.db.save_track(&t); ok += 1; }
             Err(e) if is_cancel_error(&e) => return Err(e),
-            Err(e) => rep.log("warn", format!("Music file skipped ({}): {e}", p.display())),
+            Err(e) => rep.log("warn", tr!("Music file skipped ({}): {e}", "Arquivo de música ignorado ({}): {e}", p.display())),
         }
     }
-    rep.log("info", format!("{ok} track(s) added to the music library"));
+    rep.log("info", tr!("{ok} track(s) added to the music library", "{ok} faixa(s) adicionada(s) à biblioteca de músicas"));
     Ok(())
 }

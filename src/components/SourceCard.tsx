@@ -6,6 +6,7 @@ import { api, fileSrc, waitJob, type SourceCandidate } from "../lib/api";
 import { bytes, platformLabel, ts } from "../lib/format";
 import { useStore } from "../lib/store";
 import { Badge, Button, Modal } from "./ui";
+import { categoryLabel, t, tk } from "../lib/i18n";
 
 const procBadge = {
   processable: { tone: "ok" as const, label: "Processable", icon: ShieldCheck },
@@ -24,13 +25,13 @@ export function SourceCard({ s, runId }: { s: SourceCandidate; runId: string | n
   const canDownload = s.processability === "processable" && !isLocal && !!runId && (!!s.downloadUrl || !!s.localPath);
 
   const download = async () => {
-    const dir = await open({ directory: true, title: "Save original file to…" });
+    const dir = await open({ directory: true, title: t("Save original file to…") });
     if (!dir || !runId) return;
     try {
       setDl(0);
       const id = await api.downloadSource(runId, s.id, dir as string);
       const r = await waitJob(id, (e) => setDl(e.progress ?? null));
-      toast(`Saved ${r.result.path}${r.result.license ? ` · ${r.result.license}` : ""}`, "ok");
+      toast(`${t("Saved")} ${r.result.path}${r.result.license ? ` · ${r.result.license}` : ""}`, "ok");
     } catch (e) {
       toast(String(e), "error");
     } finally {
@@ -55,21 +56,21 @@ export function SourceCard({ s, runId }: { s: SourceCandidate; runId: string | n
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
           {s.platform === "youtube" ? <MonitorPlay size={12} /> : null}
-          <span>{platformLabel[s.platform]}</span>
+          <span>{platformLabel(s.platform)}</span>
           {s.channel && <span className="truncate">· {s.channel}</span>}
           {s.height ? <span>· {s.height}p</span> : null}
           {s.fileSize ? <span>· {bytes(s.fileSize)}</span> : null}
-          <span>· {s.category}</span>
+          <span>· {categoryLabel(s.category, tk(s.category))}</span>
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-          <Badge tone={b.tone} title={s.processabilityReason}><b.icon size={10} /> {b.label}</Badge>
-          {s.official && <Badge tone="accent">Official</Badge>}
-          {s.license && <Badge tone="muted" title={s.licenseUrl ?? undefined}>{s.license.length > 28 ? s.license.slice(0, 28) + "…" : s.license}</Badge>}
+          <Badge tone={b.tone} title={s.processabilityReason}><b.icon size={10} /> {t(b.label)}</Badge>
+          {s.official && <Badge tone="accent">{t("Official")}</Badge>}
+          {s.license && <Badge tone="muted" title={s.licenseUrl ?? undefined}>{tk(s.license).length > 28 ? tk(s.license).slice(0, 28) + "…" : tk(s.license)}</Badge>}
         </div>
         <div className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-faint" title={s.processabilityReason}>{s.validation && s.processability !== "previewOnly" ? `${s.validation} — ` : ""}{s.processabilityReason}</div>
         {s.suggestedTimestamps.length > 0 && (
           <div className="mt-2">
-            <div className="label mb-1 !text-[9.5px]">Suggested timestamps · {s.suggestedTimestamps[0].basis.toLowerCase()}</div>
+            <div className="label mb-1 !text-[9.5px]">{t("Suggested timestamps")} · {s.suggestedTimestamps[0].basis.toLowerCase()}</div>
             <div className="flex flex-wrap gap-1">
               {s.suggestedTimestamps.slice(0, 8).map((t, i) => (
                 <button key={i} onClick={() => openUrl(`${s.url}&t=${Math.floor(t.start)}s`)} className="rounded border border-line px-1.5 py-0.5 font-mono text-[10.5px] text-soft hover:border-accent/50 hover:text-ink" title={t.label}>
@@ -80,11 +81,11 @@ export function SourceCard({ s, runId }: { s: SourceCandidate; runId: string | n
           </div>
         )}
         <div className="mt-2 flex gap-1.5">
-          {canPreview && <Button size="sm" variant="ghost" icon={<Play size={12} />} onClick={() => setPreview(true)}>Preview</Button>}
-          <Button size="sm" variant="ghost" icon={<ExternalLink size={12} />} onClick={() => (isLocal ? openPath(s.url) : openUrl(s.url))}>{isLocal ? "Open file" : "Open source"}</Button>
+          {canPreview && <Button size="sm" variant="ghost" icon={<Play size={12} />} onClick={() => setPreview(true)}>{t("Preview")}</Button>}
+          <Button size="sm" variant="ghost" icon={<ExternalLink size={12} />} onClick={() => (isLocal ? openPath(s.url) : openUrl(s.url))}>{isLocal ? t("Open file") : t("Open source")}</Button>
           {canDownload && (
             <Button size="sm" variant="ghost" icon={<Download size={12} />} onClick={download} disabled={dl !== null}>
-              {dl !== null ? `Downloading ${Math.round((dl ?? 0) * 100)}%` : "Download"}
+              {dl !== null ? `${t("Downloading")} ${Math.round((dl ?? 0) * 100)}%` : t("Download")}
             </Button>
           )}
         </div>

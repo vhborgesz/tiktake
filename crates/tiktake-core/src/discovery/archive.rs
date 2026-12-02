@@ -93,19 +93,19 @@ pub fn search(artist: &str, cancel: &Cancel) -> Result<Vec<SourceCandidate>> {
         }
         let third_party = looks_third_party(&title);
         c.processability_reason = if !inspected {
-            "File list not inspected in this run (lower ranked). Open the item page to check it.".into()
+            crate::i18n::t("File list not inspected in this run (lower ranked). Open the item page to check it.", "Lista de arquivos não inspecionada nesta execução (posição mais baixa no ranking). Abra a página do item para conferir.").into()
         } else if c.download_url.is_none() {
             c.processability = Processability::Unavailable;
-            "No playable video file found in this item.".into()
+            crate::i18n::t("No playable video file found in this item.", "Nenhum arquivo de vídeo reproduzível neste item.").into()
         } else if licensed && !mirrored && !third_party {
             c.processability = Processability::Processable;
-            format!("License declared by the uploader ({}) — processing allowed under its terms (attribution / non-commercial). TikTake cannot verify the uploader owns the content.", lic.clone().unwrap_or_default())
+            tr!("License declared by the uploader ({}) — processing allowed under its terms (attribution / non-commercial). TikTake cannot verify the uploader owns the content.", "Licença declarada por quem enviou ({}) — processamento permitido nos termos dela (atribuição / não comercial). O TikTake não tem como verificar se quem enviou é dono do conteúdo.", lic.clone().unwrap_or_default())
         } else if third_party {
-            "Title suggests label/third-party material (official video, audio, leak or album) uploaded by someone else — a declared license cannot be trusted. Not processed.".into()
+            crate::i18n::t("Title suggests label/third-party material (official video, audio, leak or album) uploaded by someone else — a declared license cannot be trusted. Not processed.", "O título sugere material de gravadora/terceiros (clipe oficial, áudio, vazamento ou álbum) enviado por outra pessoa — a licença declarada não é confiável. Não processado.").into()
         } else if mirrored {
-            "Appears to be a mirror of third-party (YouTube) content — rights cannot be verified. Not processed.".into()
+            crate::i18n::t("Appears to be a mirror of third-party (YouTube) content — rights cannot be verified. Not processed.", "Parece ser cópia de conteúdo de terceiros (YouTube) — os direitos não podem ser verificados. Não processado.").into()
         } else {
-            "No license declared on this item — rights cannot be verified. Not processed unless you confirm you hold the rights.".into()
+            crate::i18n::t("No license declared on this item — rights cannot be verified. Not processed unless you confirm you hold the rights.", "Nenhuma licença declarada neste item — os direitos não podem ser verificados. Não é processado a menos que você confirme ter os direitos.").into()
         };
         out.push(c);
     }

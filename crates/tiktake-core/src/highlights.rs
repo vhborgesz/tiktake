@@ -115,7 +115,7 @@ pub fn evaluate(a: &VideoAnalysis, start: f64, end: f64, style: VisualStyle) -> 
     let fr = a.frames_in(start, end);
     let mut m = WindowMetrics::default();
     if fr.len() < 4 {
-        return (m, Some("too few frames".into()), vec![]);
+        return (m, Some(crate::i18n::t("too few frames", "poucos frames").into()), vec![]);
     }
     let has_audio = !a.audio.is_empty();
     let n = fr.len() as f32;
@@ -174,11 +174,11 @@ pub fn evaluate(a: &VideoAnalysis, start: f64, end: f64, style: VisualStyle) -> 
         }
     }
     let reject = if usable < 0.8 {
-        Some(format!("blurry/dark/washed-out frames ({:.0}% usable)", usable * 100.0))
+        Some(tr!("blurry/dark/washed-out frames ({:.0}% usable)", "frames borrados/escuros/estourados ({:.0}% aproveitáveis)", usable * 100.0))
     } else if static_frac > 0.65 {
-        Some("too static".into())
+        Some(crate::i18n::t("too static", "estático demais").into())
     } else if m.score < MIN_SCORE {
-        Some(format!("score {:.2} below threshold", m.score))
+        Some(tr!("score {:.2} below threshold", "score {:.2} abaixo do limite", m.score))
     } else {
         None
     };

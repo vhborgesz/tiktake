@@ -27,63 +27,63 @@ pub fn validate(c: &mut SourceCandidate, min_duration: f64) {
             let p = PathBuf::from(c.local_path.clone().unwrap_or_else(|| c.url.clone()));
             if !p.is_file() {
                 c.processability = Processability::Unavailable;
-                c.validation = Some("File not found".into());
+                c.validation = Some(crate::i18n::t("File not found", "Arquivo não encontrado").into());
                 return;
             }
             match ffmpeg::probe(&p) {
                 Ok(info) => apply_probe(c, &info, min_duration),
                 Err(e) => {
                     c.processability = Processability::Unavailable;
-                    c.validation = Some(format!("Unreadable or unsupported format: {e}"));
+                    c.validation = Some(tr!("Unreadable or unsupported format: {e}", "Formato ilegível ou não suportado: {e}"));
                 }
             }
         }
         Platform::Youtube => {
-            c.validation = Some("Exists (YouTube API). Preview only.".into());
+            c.validation = Some(crate::i18n::t("Exists (YouTube API). Preview only.", "Existe (API do YouTube). Só preview.").into());
         }
         _ => {
             if c.processability != Processability::Processable {
-                c.validation = Some("Not validated: not authorized for processing.".into());
+                c.validation = Some(crate::i18n::t("Not validated: not authorized for processing.", "Não validado: sem autorização para processamento.").into());
                 return;
             }
             let Some(url) = c.download_url.clone() else {
                 c.processability = Processability::Unavailable;
-                c.validation = Some("No downloadable file".into());
+                c.validation = Some(crate::i18n::t("No downloadable file", "Nenhum arquivo para baixar").into());
                 return;
             };
             match head(&url) {
                 Ok((status, ctype, len)) => {
                     if !(200..400).contains(&status) {
                         c.processability = Processability::Unavailable;
-                        c.validation = Some(format!("Source answered HTTP {status}"));
+                        c.validation = Some(tr!("Source answered HTTP {status}", "A fonte respondeu HTTP {status}"));
                         return;
                     }
                     let ct = ctype.clone().unwrap_or_default();
                     let looks_video = ct.starts_with("video/") || ct.contains("ogg") || ct.contains("octet-stream") || ct.contains("matroska") || ct.is_empty();
                     if !looks_video {
                         c.processability = Processability::Unavailable;
-                        c.validation = Some(format!("Not a video file (content-type {ct})"));
+                        c.validation = Some(tr!("Not a video file (content-type {ct})", "Não é um arquivo de vídeo (content-type {ct})"));
                         return;
                     }
                     if let Some(l) = len {
                         c.file_size = Some(l);
                         if l > MAX_DOWNLOAD_BYTES {
                             c.processability = Processability::Unavailable;
-                            c.validation = Some(format!("File too large ({:.1} GB)", l as f64 / 1e9));
+                            c.validation = Some(tr!("File too large ({:.1} GB)", "Arquivo grande demais ({:.1} GB)", l as f64 / 1e9));
                             return;
                         }
                     }
                     if let Some(d) = c.duration_sec {
                         if d < min_duration {
                             c.processability = Processability::Unavailable;
-                            c.validation = Some(format!("Too short ({d:.0}s) for a {min_duration:.0}s highlight"));
+                            c.validation = Some(tr!("Too short ({d:.0}s) for a {min_duration:.0}s highlight", "Curto demais ({d:.0}s) para um highlight de {min_duration:.0}s"));
                             return;
                         }
                     }
                     if let Some(h) = c.height {
                         if h < 240 {
                             c.processability = Processability::Unavailable;
-                            c.validation = Some(format!("Resolution too low ({h}p)"));
+                            c.validation = Some(tr!("Resolution too low ({h}p)", "Resolução baixa demais ({h}p)"));
                             return;
                         }
                     }
@@ -105,13 +105,13 @@ fn apply_probe(c: &mut SourceCandidate, info: &MediaInfo, min_duration: f64) {
     c.file_size = Some(info.size);
     if !info.has_video {
         c.processability = Processability::Unavailable;
-        c.validation = Some("No video stream".into());
+        c.validation = Some(crate::i18n::t("No video stream", "Sem stream de vídeo").into());
     } else if info.duration < min_duration {
         c.processability = Processability::Unavailable;
-        c.validation = Some(format!("Too short ({:.0}s) for a {:.0}s highlight", info.duration, min_duration));
+        c.validation = Some(tr!("Too short ({:.0}s) for a {:.0}s highlight", "Curto demais ({:.0}s) para um highlight de {:.0}s", info.duration, min_duration));
     } else if info.display_height.min(info.display_width) < 240 {
         c.processability = Processability::Unavailable;
-        c.validation = Some(format!("Resolution too low ({}x{})", info.display_width, info.display_height));
+        c.validation = Some(tr!("Resolution too low ({}x{})", "Resolução baixa demais ({}x{})", info.display_width, info.display_height));
     } else {
         c.validation = Some(format!(
             "OK · {}x{} · {:.0} fps · {} · {}",
@@ -146,7 +146,7 @@ fn head(url: &str) -> Result<(u16, Option<String>, Option<u64>)> {
 /// Make the candidate's media available locally. Only `Processable` sources are collected.
 pub fn collect(c: &mut SourceCandidate, cache_dir: &Path, cancel: &Cancel, mut progress: impl FnMut(f32)) -> Result<PathBuf> {
     if c.processability != Processability::Processable {
-        bail!("source is not authorized for processing");
+        bail!(crate::i18n::t("source is not authorized for processing", "a fonte não está autorizada para processamento"));
     }
     if let Some(p) = c.local_path.clone() {
         if Path::new(&p).is_file() {
@@ -154,7 +154,7 @@ pub fn collect(c: &mut SourceCandidate, cache_dir: &Path, cancel: &Cancel, mut p
             return Ok(PathBuf::from(p));
         }
     }
-    let url = c.download_url.clone().context("no download URL")?;
+    let url = c.download_url.clone().context(crate::i18n::t("no download URL", "sem URL de download"))?;
     let ext = url.split('?').next().and_then(|u| u.rsplit('.').next()).filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("mp4").to_lowercase();
     std::fs::create_dir_all(cache_dir)?;
     let dest = cache_dir.join(format!("{}.{}", stable_hash(&url), ext));
@@ -164,7 +164,7 @@ pub fn collect(c: &mut SourceCandidate, cache_dir: &Path, cancel: &Cancel, mut p
         return Ok(dest);
     }
     download(&url, &dest, cancel, &mut progress)?;
-    let info = ffmpeg::probe(&dest).context("downloaded file is not readable media")?;
+    let info = ffmpeg::probe(&dest).context(crate::i18n::t("downloaded file is not readable media", "o arquivo baixado não é uma mídia legível"))?;
     apply_probe(c, &info, 0.0);
     c.local_path = Some(dest.to_string_lossy().into());
     Ok(dest)
@@ -178,11 +178,11 @@ pub fn download(url: &str, dest: &Path, cancel: &Cancel, progress: &mut dyn FnMu
         .build()?;
     let mut resp = client.get(url).send()?;
     if !resp.status().is_success() {
-        bail!("download failed: HTTP {}", resp.status());
+        bail!("{}", tr!("download failed: HTTP {}", "falha no download: HTTP {}", resp.status()));
     }
     let total = resp.content_length();
     if total.map(|t| t > MAX_DOWNLOAD_BYTES).unwrap_or(false) {
-        bail!("file too large");
+        bail!(crate::i18n::t("file too large", "arquivo grande demais"));
     }
     let part = dest.with_extension("part");
     let mut f = std::fs::File::create(&part)?;
@@ -203,7 +203,7 @@ pub fn download(url: &str, dest: &Path, cancel: &Cancel, progress: &mut dyn FnMu
         if done > MAX_DOWNLOAD_BYTES {
             drop(f);
             let _ = std::fs::remove_file(&part);
-            bail!("file too large");
+            bail!(crate::i18n::t("file too large", "arquivo grande demais"));
         }
         if let Some(t) = total {
             progress((done as f64 / t as f64) as f32);

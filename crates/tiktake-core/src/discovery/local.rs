@@ -49,7 +49,7 @@ fn local_candidate(path: &Path, reason: &str) -> SourceCandidate {
 }
 
 pub fn from_files(_artist: &str, files: &[String]) -> Vec<SourceCandidate> {
-    files.iter().map(|f| local_candidate(Path::new(f), "File provided by you — processed locally.")).collect()
+    files.iter().map(|f| local_candidate(Path::new(f), crate::i18n::t("File provided by you — processed locally.", "Arquivo enviado por você — processado localmente."))).collect()
 }
 
 /// Files in the footage folder whose path mentions the artist.
@@ -65,7 +65,7 @@ pub fn scan_folder(artist: &str, dir: &str) -> Result<Vec<SourceCandidate>> {
         let rel = p.strip_prefix(dir).unwrap_or(p).to_string_lossy().to_string();
         let n = normalize(&rel);
         if n.contains(&a) || n.replace(' ', "").contains(&compact) {
-            out.push(local_candidate(p, "Found in your footage folder — processed locally."));
+            out.push(local_candidate(p, crate::i18n::t("Found in your footage folder — processed locally.", "Encontrado na sua pasta de footage — processado localmente.")));
         }
     }
     Ok(out)
@@ -88,13 +88,13 @@ pub fn from_direct_urls(urls: &[DirectUrlInput]) -> Vec<SourceCandidate> {
             let url = u.url.trim().to_string();
             let name = url.rsplit('/').next().unwrap_or("download").split('?').next().unwrap_or("download").to_string();
             let (proc_, reason) = if is_blocked_platform(&url) {
-                (Processability::PreviewOnly, "Streaming-platform URL: TikTake does not download from platforms that forbid it. Use the original page.".to_string())
+                (Processability::PreviewOnly, crate::i18n::t("Streaming-platform URL: TikTake does not download from platforms that forbid it. Use the original page.", "URL de plataforma de streaming: o TikTake não baixa de plataformas que proíbem isso. Use a página original.").to_string())
             } else if !url.starts_with("https://") && !url.starts_with("http://") {
-                (Processability::Unavailable, "Not an http(s) URL.".to_string())
+                (Processability::Unavailable, crate::i18n::t("Not an http(s) URL.", "Não é uma URL http(s).").to_string())
             } else if u.rights_confirmed {
-                (Processability::Processable, "Direct file URL — you confirmed you have the rights to process it.".to_string())
+                (Processability::Processable, crate::i18n::t("Direct file URL — you confirmed you have the rights to process it.", "URL direta de arquivo — você confirmou ter os direitos para processá-lo.").to_string())
             } else {
-                (Processability::Unverified, "Direct file URL without rights confirmation — not processed.".to_string())
+                (Processability::Unverified, crate::i18n::t("Direct file URL without rights confirmation — not processed.", "URL direta de arquivo sem confirmação de direitos — não processado.").to_string())
             };
             SourceCandidate {
                 id: format!("url:{url}"),
@@ -110,7 +110,7 @@ pub fn from_direct_urls(urls: &[DirectUrlInput]) -> Vec<SourceCandidate> {
                 query: String::new(),
                 artist_match: 1.0,
                 official: false,
-                license: if u.rights_confirmed { Some("Rights confirmed by user".into()) } else { None },
+                license: if u.rights_confirmed { Some(crate::i18n::t("Rights confirmed by user", "Direitos confirmados pelo usuário").into()) } else { None },
                 license_url: None,
                 processability: proc_,
                 processability_reason: reason,

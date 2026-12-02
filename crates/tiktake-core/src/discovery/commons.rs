@@ -25,7 +25,7 @@ pub(crate) fn get_json_with_retry(url: &str, query: &[(&str, String)]) -> Result
                 std::thread::sleep(std::time::Duration::from_secs(wait));
                 continue;
             }
-            bail!("HTTP {status} (rate limited — try again in a minute)");
+            bail!("{}", tr!("HTTP {status} (rate limited — try again in a minute)", "HTTP {status} (limite de requisições — tente de novo em um minuto)"));
         }
         if !status.is_success() {
             bail!("HTTP {status}");
@@ -74,9 +74,9 @@ pub fn search(artist: &str) -> Result<Vec<SourceCandidate>> {
         let am = artist_match(artist, &title, None, desc.as_deref());
         let free = is_free_license(&lic, &lic_url);
         let (proc_, reason) = if free {
-            (Processability::Processable, format!("Free license ({lic}) — processing allowed. Credit: {}.", author.clone().unwrap_or_else(|| "see file page".into())))
+            (Processability::Processable, tr!("Free license ({lic}) — processing allowed. Credit: {}.", "Licença livre ({lic}) — processamento permitido. Crédito: {}.", author.clone().unwrap_or_else(|| crate::i18n::t("see file page", "veja a página do arquivo").into())))
         } else {
-            (Processability::Unverified, "License could not be verified as free.".into())
+            (Processability::Unverified, crate::i18n::t("License could not be verified as free.", "Não foi possível confirmar que a licença é livre.").into())
         };
         let page = ii["descriptionurl"].as_str().unwrap_or("").to_string();
         out.push(SourceCandidate {

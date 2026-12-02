@@ -111,7 +111,7 @@ fn app_info(state: State<AppState>) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "dataDir": state.data_dir,
         "ffmpeg": {"ok": ok, "version": version, "path": path, "error": error},
-        "viralDisclaimer": tiktake_core::viral::DISCLAIMER,
+        "viralDisclaimer": tiktake_core::viral::disclaimer(),
         "musicCategories": music::CATEGORIES,
         "discoveryCategories": tiktake_core::discovery::queries::CATEGORIES.iter().map(|(k, l, _)| json!({"key": k, "label": l})).collect::<Vec<_>>(),
     })
@@ -126,6 +126,7 @@ fn get_settings(state: State<AppState>) -> AppSettings {
 fn save_settings(state: State<AppState>, settings: AppSettings) -> Res<AppSettings> {
     state.db.set_setting("app", &settings).map_err(err)?;
     apply_tools_dir(&settings);
+    tiktake_core::i18n::set_lang(&settings.language);
     Ok(settings)
 }
 
@@ -277,7 +278,7 @@ fn export_zip(app: AppHandle, state: State<AppState>, ids: Vec<String>, dest: St
         }
         let tmp_manifest = std::env::temp_dir().join(format!("tiktake_manifest_{}.json", uuid::Uuid::new_v4()));
         if include_manifest {
-            std::fs::write(&tmp_manifest, serde_json::to_vec_pretty(&json!({"app": "TikTake", "viralScoreDisclaimer": tiktake_core::viral::DISCLAIMER, "highlights": hls}))?)?;
+            std::fs::write(&tmp_manifest, serde_json::to_vec_pretty(&json!({"app": "TikTake", "viralScoreDisclaimer": tiktake_core::viral::disclaimer(), "highlights": hls}))?)?;
             let named = tmp_manifest.with_file_name("tiktake_manifest.json");
             let _ = std::fs::rename(&tmp_manifest, &named);
             files.push(named);
@@ -418,6 +419,16 @@ fn delete_track(state: State<AppState>, id: String) -> Res<()> {
 }
 
 #[tauri::command]
+async fn test_youtube_key() -> Res<String> {
+    let key = secrets::get("youtube").ok_or_else(|| tiktake_core::i18n::t("No YouTube key saved yet.", "Nenhuma chave do YouTube salva ainda.").to_string())?;
+    tauri::async_runtime::spawn_blocking(move || youtube::check_key(&key))
+        .await
+        .map_err(err)?
+        .map(|_| tiktake_core::i18n::t("YouTube key works.", "A chave do YouTube funciona.").to_string())
+        .map_err(err)
+}
+
+#[tauri::command]
 async fn youtube_trending(region: String) -> Res<Vec<Value>> {
     let key = secrets::get("youtube").ok_or("Add a YouTube Data API key in Settings to load YouTube music trends.")?;
     tauri::async_runtime::spawn_blocking(move || youtube::trending_music(&key, &region))
@@ -439,6 +450,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db = Arc::new(Db::open(&data_dir.join("tiktake.db"))?);
             apply_tools_dir(&settings(&db));
+            tiktake_core::i18n::set_lang(&settings(&db).language);
             app.manage(AppState { db, data_dir, jobs: Mutex::new(HashMap::new()) });
             Ok(())
         })
@@ -465,7 +477,8 @@ pub fn run() {
             scan_music,
             add_manual_track,
             delete_track,
-            youtube_trending
+            youtube_trending,
+            test_youtube_key
         ])
         .run(tauri::generate_context!())
         .expect("error while running TikTake");

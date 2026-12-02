@@ -90,7 +90,7 @@ pub fn rate_frames(cfg: &AiConfig, artist: &str, frames: &[PathBuf]) -> Result<A
         bail!("Claude API HTTP {}: {}", status, v["error"]["message"].as_str().unwrap_or("unknown error"));
     }
     if v["stop_reason"] == "refusal" {
-        bail!("Claude declined to rate these frames");
+        bail!(crate::i18n::t("Claude declined to rate these frames", "O Claude recusou avaliar estes frames"));
     }
     let text = v["content"]
         .as_array()

@@ -58,7 +58,7 @@ pub struct Features {
 
 pub fn features(samples: &[f32]) -> Result<Features> {
     if samples.len() < SR * 3 {
-        bail!("audio too short to analyse");
+        bail!(crate::i18n::t("audio too short to analyse", "áudio curto demais para analisar"));
     }
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(WIN);
@@ -241,7 +241,7 @@ pub fn categorize(f: &Features) -> (String, Vec<String>) {
 pub fn analyze_track(path: &Path, cancel: &Cancel) -> Result<MusicTrack> {
     let info = ffmpeg::probe(path)?;
     if !info.has_audio {
-        bail!("no audio stream");
+        bail!(crate::i18n::t("no audio stream", "sem stream de áudio"));
     }
     let samples = decode(path, cancel)?;
     let f = features(&samples)?;
@@ -350,12 +350,12 @@ pub fn recommend(m: &WindowMetrics, duration: f64, style: VisualStyle, tracks: &
                 s -= 0.05; // less certain: no audio analysed
             }
             let mut why = Vec::new();
-            why.push(if de < 0.15 { "energy matches the movement on screen".to_string() } else if t.energy > target_energy { "higher energy than the clip — can push the edit".to_string() } else { "calmer than the clip".to_string() });
+            why.push(if de < 0.15 { crate::i18n::t("energy matches the movement on screen", "a energia combina com o movimento na tela").to_string() } else if t.energy > target_energy { crate::i18n::t("higher energy than the clip — can push the edit", "mais energia que o clipe — pode dar pegada à edit").to_string() } else { crate::i18n::t("calmer than the clip", "mais calma que o clipe").to_string() });
             if db < 0.2 {
-                why.push(if t.brightness < 0.4 { "dark sound fits the low-key image".into() } else { "bright sound fits the colourful image".into() });
+                why.push(if t.brightness < 0.4 { crate::i18n::t("dark sound fits the low-key image", "som sombrio combina com a imagem escura").into() } else { crate::i18n::t("bright sound fits the colourful image", "som brilhante combina com a imagem colorida").into() });
             }
             if cat_bonus {
-                why.push(format!("{} suits this style", t.category));
+                why.push(tr!("{} suits this style", "{} combina com este estilo", t.category));
             }
             if let Some(b) = t.bpm {
                 if m.cut_rate > 0.0 {
@@ -377,7 +377,7 @@ pub fn recommend(m: &WindowMetrics, duration: f64, style: VisualStyle, tracks: &
             bpm: t.bpm,
             category: t.category.clone(),
             match_score: (s * 100.0).round() / 100.0,
-            reason: if t.manual { format!("{why} (metadata only — not audio-analysed)") } else { why },
+            reason: if t.manual { tr!("{why} (metadata only — not audio-analysed)", "{why} (só metadados — áudio não analisado)") } else { why },
             suggested_offset: t.impact_points.iter().copied().find(|p| t.duration.map(|d| p + duration <= d).unwrap_or(true)).map(|p| (p - 0.5).max(0.0)),
             metadata_only: t.manual,
         })

@@ -67,7 +67,7 @@ export interface AppSettings {
   count: number; minDuration: number; maxDuration: number; maxOutputHeight: number; orientation: Orientation;
   style: VisualStyle; audioMode: AudioMode; maxSources: number; convertQuality: string; mp3Bitrate: number;
   useYoutube: boolean; useCommons: boolean; useArchive: boolean; maxYoutubeQueries: number; youtubeRegion: string;
-  aiEnabled: boolean; aiModel: string; aiMaxRequests: number;
+  aiEnabled: boolean; aiModel: string; aiMaxRequests: number; language: string;
 }
 
 export interface AppInfo {
@@ -117,6 +117,7 @@ export const api = {
   scanMusic: (dir: string, files?: string[]) => invoke<string>("scan_music", { dir, files: files ?? null }),
   addManualTrack: (t: { title: string; artist: string | null; category: string; bpm: number | null; reference: string | null; moods: string[] }) => invoke<MusicTrack>("add_manual_track", t),
   deleteTrack: (id: string) => invoke<void>("delete_track", { id }),
+  testYoutubeKey: () => invoke<string>("test_youtube_key"),
   youtubeTrending: (region: string) => invoke<{ title: string; channel: string; url: string }[]>("youtube_trending", { region }),
 };
 

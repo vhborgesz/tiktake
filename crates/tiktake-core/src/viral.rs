@@ -3,23 +3,25 @@
 
 use crate::models::{ScoreComponent, WindowMetrics};
 
-pub const DISCLAIMER: &str = "Internal estimate of retention potential from visual/audio features. Not a prediction of views, reach or virality.";
+pub fn disclaimer() -> &'static str {
+    crate::i18n::t("Internal estimate of retention potential from visual/audio features. Not a prediction of views, reach or virality.", "Estimativa interna do potencial de retenção a partir de características visuais e de áudio. Não é uma previsão de views, alcance ou viralização.")
+}
 
 pub fn score(m: &WindowMetrics, artist_confidence: f32, music_match: Option<f32>) -> (u32, Vec<ScoreComponent>, String) {
     let rhythm = if m.cut_rate == 0.0 { 0.6 } else if m.cut_rate <= 1.0 { 0.8 + 0.2 * m.cut_rate } else { (1.0 - (m.cut_rate - 1.0) * 0.5).max(0.3) };
     let recognition = (0.6 * m.presence.min(1.0) * 1.4 + 0.4 * artist_confidence).clamp(0.0, 1.0);
     let movement = (m.motion * 2.4).clamp(0.0, 1.0);
     let mut comps = vec![
-        c("hook", "Impact in the first 3 seconds", m.hook, 0.20),
-        c("quality", "Visual quality", m.quality, 0.15),
-        c("artist", "Person on screen + source match", recognition, 0.15),
-        c("motion", "Movement", movement, 0.15),
-        c("rhythm", "Visual rhythm", rhythm, 0.10),
-        c("retention", "Retention (no dead moments)", m.consistency, 0.10),
-        c("vertical", "Vertical format fit", m.vertical_fit, 0.05),
+        c("hook", crate::i18n::t("Impact in the first 3 seconds", "Impacto nos 3 primeiros segundos"), m.hook, 0.20),
+        c("quality", crate::i18n::t("Visual quality", "Qualidade visual"), m.quality, 0.15),
+        c("artist", crate::i18n::t("Person on screen + source match", "Pessoa em cena + correspondência da fonte"), recognition, 0.15),
+        c("motion", crate::i18n::t("Movement", "Movimento"), movement, 0.15),
+        c("rhythm", crate::i18n::t("Visual rhythm", "Ritmo visual"), rhythm, 0.10),
+        c("retention", crate::i18n::t("Retention (no dead moments)", "Retenção (sem momentos mortos)"), m.consistency, 0.10),
+        c("vertical", crate::i18n::t("Format fit", "Encaixe no formato"), m.vertical_fit, 0.05),
     ];
     match music_match {
-        Some(v) => comps.push(c("music", "Music compatibility", v, 0.10)),
+        Some(v) => comps.push(c("music", crate::i18n::t("Music compatibility", "Compatibilidade musical"), v, 0.10)),
         None => {
             // No library track to compare: redistribute that weight proportionally.
             let total: f32 = comps.iter().map(|x| x.weight).sum();
@@ -37,22 +39,22 @@ pub fn score(m: &WindowMetrics, artist_confidence: f32, music_match: Option<f32>
     weak.sort_by(|a, b| a.value.partial_cmp(&b.value).unwrap());
     let phrase = |k: &str, good: bool| -> &'static str {
         match (k, good) {
-            ("hook", true) => "strong visual opening",
-            ("hook", false) => "slow opening",
-            ("quality", true) => "sharp, well-exposed image",
-            ("quality", false) => "limited image quality",
-            ("artist", true) => "good artist presence",
-            ("artist", false) => "artist not always prominent",
-            ("motion", true) => "constant movement",
-            ("motion", false) => "little movement",
-            ("rhythm", true) => "good visual rhythm",
-            ("rhythm", false) => "irregular rhythm",
-            ("retention", true) => "no dead moments",
-            ("retention", false) => "some weaker stretches",
-            ("vertical", true) => "frames well in vertical",
-            ("vertical", false) => "vertical crop loses part of the action",
-            ("music", true) => "strong music match",
-            ("music", false) => "weak music match in your library",
+            ("hook", true) => crate::i18n::t("strong visual opening", "abertura visual forte"),
+            ("hook", false) => crate::i18n::t("slow opening", "abertura lenta"),
+            ("quality", true) => crate::i18n::t("sharp, well-exposed image", "imagem nítida e bem exposta"),
+            ("quality", false) => crate::i18n::t("limited image quality", "qualidade de imagem limitada"),
+            ("artist", true) => crate::i18n::t("good artist presence", "boa presença do artista"),
+            ("artist", false) => crate::i18n::t("artist not always prominent", "artista nem sempre em destaque"),
+            ("motion", true) => crate::i18n::t("constant movement", "movimento constante"),
+            ("motion", false) => crate::i18n::t("little movement", "pouco movimento"),
+            ("rhythm", true) => crate::i18n::t("good visual rhythm", "bom ritmo visual"),
+            ("rhythm", false) => crate::i18n::t("irregular rhythm", "ritmo irregular"),
+            ("retention", true) => crate::i18n::t("no dead moments", "sem momentos mortos"),
+            ("retention", false) => crate::i18n::t("some weaker stretches", "alguns trechos mais fracos"),
+            ("vertical", true) => crate::i18n::t("frames well in the output format", "encaixa bem no formato"),
+            ("vertical", false) => crate::i18n::t("the crop loses part of the action", "o enquadramento perde parte da ação"),
+            ("music", true) => crate::i18n::t("strong music match", "boa combinação com música"),
+            ("music", false) => crate::i18n::t("weak music match in your library", "pouca combinação com músicas da sua biblioteca"),
             _ => "",
         }
     };
@@ -67,10 +69,10 @@ pub fn score(m: &WindowMetrics, artist_confidence: f32, music_match: Option<f32>
         if !text.is_empty() {
             text.push(' ');
         }
-        text.push_str(&format!("Watch out: {}.", join_human(&w)));
+        text.push_str(&tr!("Watch out: {}.", "Atenção: {}.", join_human(&w)));
     }
     if text.is_empty() {
-        text = "Balanced take with no standout strengths or weaknesses.".into();
+        text = crate::i18n::t("Balanced take with no standout strengths or weaknesses.", "Take equilibrado, sem pontos fortes ou fracos marcantes.").into();
     }
     for x in comps.iter_mut() {
         x.value = (x.value * 100.0).round() / 100.0;
@@ -87,7 +89,7 @@ fn join_human(v: &[&str]) -> String {
     match v.len() {
         0 => String::new(),
         1 => v[0].to_string(),
-        _ => format!("{} and {}", v[..v.len() - 1].join(", "), v[v.len() - 1]),
+        _ => tr!("{} and {}", "{} e {}", v[..v.len() - 1].join(", "), v[v.len() - 1]),
     }
 }
 

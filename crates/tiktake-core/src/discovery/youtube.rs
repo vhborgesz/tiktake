@@ -18,6 +18,28 @@ fn api_error(v: &Value) -> Option<String> {
     })
 }
 
+/// Verify a key with the cheapest call available (videoCategories.list = 1 quota unit).
+/// Returns a user-facing explanation on failure.
+pub fn check_key(key: &str) -> Result<()> {
+    let resp = http().get(format!("{API}/videoCategories")).query(&[("part", "snippet"), ("regionCode", "US"), ("key", key)]).send()?;
+    let v: Value = resp.json()?;
+    match v.get("error") {
+        None => Ok(()),
+        Some(e) => {
+            let reason = e["errors"][0]["reason"].as_str().unwrap_or("").to_string();
+            let msg = e["message"].as_str().unwrap_or("").to_string();
+            let hint = match reason.as_str() {
+                "keyInvalid" | "badRequest" if msg.contains("API key") => crate::i18n::t("The key is invalid. Copy it again from Google Cloud → Credentials.", "A chave é inválida. Copie de novo em Google Cloud → Credenciais."),
+                "accessNotConfigured" | "SERVICE_DISABLED" => crate::i18n::t("YouTube Data API v3 is not enabled for this key's project. Enable it in Google Cloud → APIs & Services → Library.", "A YouTube Data API v3 não está ativada no projeto desta chave. Ative em Google Cloud → APIs e serviços → Biblioteca."),
+                "quotaExceeded" | "dailyLimitExceeded" => crate::i18n::t("The key works, but today's quota is used up. It resets at midnight Pacific Time.", "A chave funciona, mas a cota de hoje acabou. Ela é renovada à meia-noite no horário do Pacífico."),
+                "forbidden" | "ipRefererBlocked" => crate::i18n::t("The key is restricted (IP, referrer or API restriction). Allow the YouTube Data API v3 for it.", "A chave tem restrições (IP, referenciador ou API). Libere a YouTube Data API v3 para ela."),
+                _ => "",
+            };
+            if hint.is_empty() { bail!("{msg} ({reason})") } else { bail!("{hint} [{reason}]") }
+        }
+    }
+}
+
 pub fn search_all(key: &str, artist: &str, queries: &[PlannedQuery], cancel: &Cancel) -> Result<(Vec<SourceCandidate>, Vec<String>)> {
     let client = http();
     let mut ids: Vec<(String, PlannedQuery)> = Vec::new();
@@ -43,10 +65,10 @@ pub fn search_all(key: &str, artist: &str, queries: &[PlannedQuery], cancel: &Ca
                 if ids.is_empty() {
                     bail!(e);
                 }
-                errors.push(format!("YouTube stopped early: {e}"));
+                errors.push(tr!("YouTube stopped early: {e}", "Busca no YouTube interrompida: {e}"));
                 break;
             }
-            errors.push(format!("YouTube query \"{}\": {e}", q.query));
+            errors.push(tr!("YouTube query \"{}\": {e}", "Busca no YouTube \"{}\": {e}", q.query));
             continue;
         }
         for item in v["items"].as_array().cloned().unwrap_or_default() {
@@ -109,7 +131,7 @@ fn to_candidate(artist: &str, item: &Value, q: &PlannedQuery) -> SourceCandidate
         license,
         license_url: None,
         processability: Processability::PreviewOnly,
-        processability_reason: "YouTube does not permit downloading or external processing through its API. Preview with the official player and open on YouTube.".into(),
+        processability_reason: crate::i18n::t("YouTube does not permit downloading or external processing through its API. Preview with the official player and open on YouTube.", "O YouTube não permite download nem processamento externo pela API. Assista no player oficial e abra no YouTube.").into(),
         download_url: None,
         embed_url: Some(format!("https://www.youtube-nocookie.com/embed/{id}")),
         width: None,
@@ -141,7 +163,7 @@ pub fn parse_chapters(desc: &str, duration: Option<f64>) -> Vec<SuggestedTimesta
         if out.last().map(|l| ts <= l.start).unwrap_or(false) {
             continue;
         }
-        out.push(SuggestedTimestamp { start: ts, end: None, label, basis: "Chapter markers in the video description".into() });
+        out.push(SuggestedTimestamp { start: ts, end: None, label, basis: crate::i18n::t("Chapter markers in the video description", "Capítulos na descrição do vídeo").into() });
     }
     if out.len() < 2 {
         return vec![]; // single timestamps are usually not chapters

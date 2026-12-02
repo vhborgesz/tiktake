@@ -163,31 +163,31 @@ pub fn discover(
     let steps = 5.0;
 
     // 1. user-provided local files & footage folder
-    progress(0.0, "Scanning local footage".into());
+    progress(0.0, crate::i18n::t("Scanning local footage", "Procurando footage local").into());
     all.extend(local::from_files(artist, local_files));
     if let Some(dir) = cfg.footage_dir.as_deref().filter(|d| !d.is_empty()) {
         match local::scan_folder(artist, dir) {
             Ok(v) => {
                 if !v.is_empty() {
-                    notes.push(format!("{} matching file(s) in footage folder", v.len()));
+                    notes.push(tr!("{} matching file(s) in footage folder", "{} arquivo(s) correspondente(s) na pasta de footage", v.len()));
                 }
                 all.extend(v)
             }
-            Err(e) => errors.push(format!("Footage folder: {e}")),
+            Err(e) => errors.push(tr!("Footage folder: {e}", "Pasta de footage: {e}")),
         }
     }
     all.extend(local::from_direct_urls(direct_urls));
     cancel.check()?;
 
     // 2. YouTube (preview-only)
-    progress(1.0 / steps, "Searching YouTube".into());
+    progress(1.0 / steps, crate::i18n::t("Searching YouTube", "Buscando no YouTube").into());
     if cfg.use_youtube {
         match cfg.youtube_api_key.as_deref().filter(|k| !k.trim().is_empty()) {
             Some(key) => {
                 let qs: Vec<_> = plan.iter().take(cfg.max_youtube_queries.max(1)).cloned().collect();
                 match youtube::search_all(key, artist, &qs, cancel) {
                     Ok((v, errs)) => {
-                        notes.push(format!("YouTube: {} result(s) from {} queries (preview only)", v.len(), qs.len()));
+                        notes.push(tr!("YouTube: {} result(s) from {} queries (preview only)", "YouTube: {} resultado(s) de {} buscas (só preview)", v.len(), qs.len()));
                         errors.extend(errs);
                         all.extend(v)
                     }
@@ -195,39 +195,39 @@ pub fn discover(
                     Err(e) => errors.push(format!("YouTube: {e}")),
                 }
             }
-            None => notes.push("YouTube skipped: no YouTube Data API key configured (Settings → Integrations).".into()),
+            None => notes.push(crate::i18n::t("YouTube skipped: no YouTube Data API key configured (Settings → Integrations).", "YouTube ignorado: nenhuma chave da YouTube Data API configurada (Configurações → Chaves de API).").into()),
         }
     }
     cancel.check()?;
 
     // 3. Wikimedia Commons
-    progress(2.0 / steps, "Searching Wikimedia Commons".into());
+    progress(2.0 / steps, crate::i18n::t("Searching Wikimedia Commons", "Buscando no Wikimedia Commons").into());
     if cfg.use_commons {
         match commons::search(artist) {
             Ok(v) => {
-                notes.push(format!("Wikimedia Commons: {} video file(s) returned before relevance filtering", v.len()));
+                notes.push(tr!("Wikimedia Commons: {} video file(s) returned before relevance filtering", "Wikimedia Commons: {} arquivo(s) de vídeo retornado(s) antes do filtro de relevância", v.len()));
                 all.extend(v)
             }
-            Err(e) => errors.push(format!("Wikimedia Commons: {e}")),
+            Err(e) => errors.push(tr!("Wikimedia Commons: {e}", "Wikimedia Commons: {e}")),
         }
     }
     cancel.check()?;
 
     // 4. Internet Archive
-    progress(3.0 / steps, "Searching Internet Archive".into());
+    progress(3.0 / steps, crate::i18n::t("Searching Internet Archive", "Buscando no Internet Archive").into());
     if cfg.use_archive {
         match archive::search(artist, cancel) {
             Ok(v) => {
-                notes.push(format!("Internet Archive: {} item(s) about the artist", v.len()));
+                notes.push(tr!("Internet Archive: {} item(s) about the artist", "Internet Archive: {} item(ns) sobre o artista", v.len()));
                 all.extend(v)
             }
             Err(e) if crate::ffmpeg::is_cancel_error(&e) => return Err(e),
-            Err(e) => errors.push(format!("Internet Archive: {e}")),
+            Err(e) => errors.push(tr!("Internet Archive: {e}", "Internet Archive: {e}")),
         }
     }
-    progress(4.0 / steps, "Ranking results".into());
+    progress(4.0 / steps, crate::i18n::t("Ranking results", "Ordenando resultados").into());
     let ranked = rank(artist, all);
-    progress(1.0, format!("{} candidate source(s)", ranked.len()));
+    progress(1.0, tr!("{} candidate source(s)", "{} fonte(s) candidata(s)", ranked.len()));
     Ok(DiscoveryReport { candidates: ranked, notes, errors })
 }
 

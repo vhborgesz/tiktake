@@ -73,13 +73,23 @@ pub fn plan(a: &VideoAnalysis, start: f64, end: f64, aspect: f64, max_out_h: u32
     // Already the target shape.
     if (src_aspect - aspect).abs() < 0.03 {
         let (w, h, lim) = output_size(sw, sh, aspect, max_out_h);
-        return CropPlan { out_w: w, out_h: h, note: lim.then(|| format!("Source is {sw}x{sh}; output kept at {w}x{h} to avoid excessive upscaling.")), ..base };
+        return CropPlan { out_w: w, out_h: h, note: lim.then(|| tr!("Source is {sw}x{sh}; output kept at {w}x{h} to avoid excessive upscaling.", "A fonte tem {sw}x{sh}; saída mantida em {w}x{h} para evitar ampliação excessiva.")), ..base };
     }
     if src_aspect < aspect {
         // Source taller than target: crop height around upper-middle (heads).
         let ch = even(sw as f64 / aspect).min(sh);
         let y = (((sh - ch) as f64) * 0.4).round() as u32;
         let (w, h, lim) = output_size(sw, ch, aspect, max_out_h);
+        // e.g. phone footage (9:16) into 16:9: a crop would keep only ~1/3 of the frame,
+        // so default to the full frame over a blurred background.
+        let keep = ch as f32 / sh as f32;
+        if force == Some(CropMode::FitBlur) || (force.is_none() && keep < 0.6) {
+            let note = tr!(
+                "Source is taller than the target format (a crop would keep only {:.0}% of the frame) — rendered full frame over a blurred background. You can re-render with a crop.", "A fonte é mais alta que o formato de saída (um corte manteria só {:.0}% do quadro) — renderizado com o quadro inteiro sobre fundo desfocado. Você pode renderizar de novo com corte.",
+                keep * 100.0
+            );
+            return CropPlan { mode: CropMode::FitBlur, crop_w: even(sw as f64), crop_h: ch, out_w: w, out_h: h, coverage: keep, note: Some(note), ..base };
+        }
         return CropPlan {
             mode: CropMode::Tracked,
             crop_w: even(sw as f64),
@@ -88,7 +98,7 @@ pub fn plan(a: &VideoAnalysis, start: f64, end: f64, aspect: f64, max_out_h: u32
             out_w: w,
             out_h: h,
             keyframes: vec![(0.0, 0.0)],
-            note: lim.then(|| "Output resolution limited by the source to avoid excessive upscaling.".into()),
+            note: lim.then(|| crate::i18n::t("Output resolution limited by the source to avoid excessive upscaling.", "Resolução de saída limitada pela fonte para evitar ampliação excessiva.").into()),
             ..base
         };
     }
@@ -100,13 +110,13 @@ pub fn plan(a: &VideoAnalysis, start: f64, end: f64, aspect: f64, max_out_h: u32
     let (ow, oh, lim) = output_size(cw, ch, aspect, max_out_h);
     let mut notes = Vec::new();
     if lim {
-        notes.push(format!("Output {ow}x{oh}: source height {sh}p limits upscaling to {MAX_UPSCALE}x."));
+        notes.push(tr!("Output {ow}x{oh}: source height {sh}p limits upscaling to {MAX_UPSCALE}x.", "Saída {ow}x{oh}: a altura da fonte ({sh}p) limita a ampliação a {MAX_UPSCALE}x."));
     }
     let mode = match force {
         Some(m) => m,
         None if coverage < MIN_COVERAGE => {
-            notes.push(format!(
-                "Subject spread across the wide frame (tracked crop would keep only {:.0}% of the action) — rendered full frame over a blurred background. You can re-render with the tracked crop.",
+            notes.push(tr!(
+                "Subject spread across the wide frame (tracked crop would keep only {:.0}% of the action) — rendered full frame over a blurred background. You can re-render with the tracked crop.", "A ação está espalhada pelo quadro largo (o corte rastreado manteria só {:.0}% dela) — renderizado com o quadro inteiro sobre fundo desfocado. Você pode renderizar de novo com o corte rastreado.",
                 coverage * 100.0
             ));
             CropMode::FitBlur
@@ -165,7 +175,7 @@ pub fn plan(a: &VideoAnalysis, start: f64, end: f64, aspect: f64, max_out_h: u32
     let kf = simplify(&kf, 3.0);
     let moving = kf.windows(2).any(|w| (w[0].1 - w[1].1).abs() > 2.0);
     if !moving {
-        notes.push("Static crop centred on the subject.".into());
+        notes.push(crate::i18n::t("Static crop centred on the subject.", "Corte fixo centralizado no assunto.").into());
     }
     CropPlan {
         mode: CropMode::Tracked,
@@ -243,7 +253,7 @@ pub fn filter_graph(p: &CropPlan) -> String {
             )
         }
         CropMode::FitBlur => format!(
-            "[0:v]{pre}split=2[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:2,eq=brightness=-0.06:saturation=1.1[bg];[b]scale={w}:-2:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]",
+            "[0:v]{pre}split=2[a][b];[a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:2,eq=brightness=-0.06:saturation=1.1[bg];[b]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v]",
             w = p.out_w,
             h = p.out_h
         ),
@@ -267,5 +277,9 @@ mod tests {
         // 480p source: crop 270x480 → capped at 1.8x = 864 high
         let (w, h, lim) = output_size(270, 480, 9.0 / 16.0, 1920);
         assert_eq!((w, h, lim), (486, 864, true));
+        // 16:9 output from a 720p source: plan() caps rows at 1080 for the 1920 setting
+        assert_eq!(output_size(1280, 720, 16.0 / 9.0, 1080), (1920, 1080, false));
+        // 480p source → 16:9 limited by the 1.8x upscale cap
+        assert_eq!(output_size(854, 480, 16.0 / 9.0, 1080), (1536, 864, true));
     }
 }

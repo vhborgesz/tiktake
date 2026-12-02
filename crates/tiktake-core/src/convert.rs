@@ -85,10 +85,10 @@ pub fn sanitize(name: &str) -> String {
 pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> Result<JobResult> {
     let input = Path::new(&job.input);
     if !input.is_file() {
-        bail!("input file not found");
+        bail!(crate::i18n::t("input file not found", "arquivo de entrada não encontrado"));
     }
-    let info = ffmpeg::probe(input).context("cannot read input")?;
-    std::fs::create_dir_all(&job.output_dir).context("cannot create destination folder")?;
+    let info = ffmpeg::probe(input).context(crate::i18n::t("cannot read input", "não foi possível ler a entrada"))?;
+    std::fs::create_dir_all(&job.output_dir).context(crate::i18n::t("cannot create destination folder", "não foi possível criar a pasta de destino"))?;
     let out = output_path(job);
     let tmp = out.with_extension(format!("part.{}", out.extension().unwrap().to_string_lossy()));
     let mut note = None;
@@ -96,7 +96,7 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
     match job.kind {
         ConvertKind::Mp4 => {
             if !info.has_video {
-                bail!("input has no video stream");
+                bail!(crate::i18n::t("input has no video stream", "a entrada não tem stream de vídeo"));
             }
             let mut vf = Vec::new();
             if info.display_width != info.width && info.rotation % 180 == 0 {
@@ -104,7 +104,7 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
             }
             if let Some(h) = job.height {
                 if h > info.display_height {
-                    note = Some(format!("Upscaled from {}p — quality cannot exceed the source.", info.display_height));
+                    note = Some(tr!("Upscaled from {}p — quality cannot exceed the source.", "Ampliado de {}p — a qualidade não pode superar a da fonte.", info.display_height));
                 }
                 vf.push(format!("scale=-2:{}:flags=lanczos", h - h % 2));
             } else {
@@ -123,7 +123,7 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
         }
         ConvertKind::Mp3 => {
             if !info.has_audio {
-                bail!("input has no audio stream");
+                bail!(crate::i18n::t("input has no audio stream", "a entrada não tem stream de áudio"));
             }
             let br = match job.bitrate {
                 128 | 192 | 256 | 320 => job.bitrate,
@@ -131,7 +131,7 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
             };
             if let Some(src) = info.audio_bitrate {
                 if (src / 1000) < br as u64 {
-                    note = Some(format!("Source audio is ~{} kbps; encoding at {br} kbps does not improve quality.", src / 1000));
+                    note = Some(tr!("Source audio is ~{} kbps; encoding at {br} kbps does not improve quality.", "O áudio da fonte tem ~{} kbps; codificar em {br} kbps não melhora a qualidade.", src / 1000));
                 }
             }
             args.extend([s("-map"), s("0:a:0"), s("-vn"), s("-c:a"), s("libmp3lame"), s("-b:a"), format!("{br}k"), s("-f"), s("mp3")]);

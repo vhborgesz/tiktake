@@ -2,7 +2,9 @@
 
 > **Find the artist. Let AI find the moments.**
 
-TikTake é um aplicativo desktop (Windows primeiro; também compila em Linux/macOS) que recebe o nome de um artista, procura footage **autorizado**, analisa vídeo e áudio localmente, escolhe os melhores momentos de 15–30 s, gera cortes verticais 9:16 com enquadramento inteligente, recomenda músicas da sua biblioteca e calcula um *Viral Score* explicável.
+TikTake é um aplicativo desktop (Windows primeiro; também compila em Linux/macOS) que recebe o nome de um artista, procura footage **autorizado**, analisa vídeo e áudio localmente, escolhe os melhores momentos de 15–30 s, gera cortes **16:9 (horizontal, padrão)**, 9:16 ou 1:1 com enquadramento inteligente, recomenda músicas da sua biblioteca e calcula um *Viral Score* explicável.
+
+Interface em **português (pt-BR)** e inglês (detecta o idioma do sistema; dá para trocar em Configurações → Idioma).
 
 Também inclui um conversor independente (vídeo → MP4 H.264/AAC, vídeo → MP3 128–320 kbps, em lote, com ZIP).
 
@@ -30,17 +32,27 @@ Limitações técnicas conhecidas estão em [docs/TEST_REPORT.md](docs/TEST_REPO
 
 1. Baixe o instalador `TikTake_x.y.z_x64-setup.exe` (NSIS) ou `.msi` gerado pelo workflow **Windows build** (aba *Actions* → artefato `tiktake-windows`).
 2. Execute. O instalador NSIS instala por usuário (sem admin) e baixa o WebView2 se faltar.
-3. **FFmpeg**: se o build incluiu FFmpeg (o workflow inclui), nada a fazer. Caso contrário, instale FFmpeg com `ffprobe` (por exemplo `winget install Gyan.FFmpeg`) ou aponte a pasta em *Settings → Engine*.
-4. Abra o TikTake. Em *Settings*, defina a pasta de saída e, opcionalmente, a pasta de footage, a pasta de músicas e as chaves de API ([docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)).
+3. **FFmpeg**: se o build incluiu FFmpeg (o workflow inclui), nada a fazer. Caso contrário, instale FFmpeg com `ffprobe` (por exemplo `winget install Gyan.FFmpeg`) ou aponte a pasta em *Configurações → Engine*.
+4. Abra o TikTake. Em *Configurações* (ícone de engrenagem, "Ajustes" na barra lateral), defina a pasta de saída e, opcionalmente, a pasta de footage, a pasta de músicas e as chaves de API ([docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)).
 
 Sem nenhuma chave o app já funciona com Wikimedia Commons, Internet Archive, sua pasta de footage e arquivos que você adicionar.
 
 ## Uso
 
-1. **GENERATE**: digite o artista e clique em GENERATE. Em ⚙ (opções): quantidade (padrão 5), duração mín./máx., resolução, orientação, estilo, áudio (original / mudo / mixar música recomendada), categorias de material, arquivos próprios, URLs diretas e IA opcional. As 12 etapas mostram progresso real; o botão CANCEL interrompe de verdade (FFmpeg é encerrado, arquivos parciais são removidos).
-2. **RESULTS**: preview, comparar dois cortes, detalhes (Viral Score por componente, músicas recomendadas, nota sobre o crop), reenquadrar (rastreado ↔ fit com fundo desfocado), abrir no editor, exportar MP4 ou ZIP (com `tiktake_manifest.json`), excluir e gerar nova seleção.
-3. **CONVERT**: arraste vídeos ou clique para escolher → MP4 ou MP3. Resolução, fps, qualidade/bitrate, nome e destino. Nunca sobrescreve arquivos existentes.
-4. **SETTINGS**: pastas, padrões, fontes de descoberta, chaves (guardadas no cofre do sistema), IA opcional, biblioteca de músicas, tendências do YouTube Music (apenas YouTube, rotulado como tal).
+1. **GERAR**: digite o artista e clique em GERAR. Abaixo da busca há o seletor rápido de formato **16:9 / 9:16 / 1:1**. Em ⚙ (opções): quantidade (padrão 5), duração mín./máx., resolução (1080p/720p/480p), formato, estilo, áudio (original / mudo / mixar música recomendada), categorias de material, arquivos próprios, URLs diretas e IA opcional. As 12 etapas mostram progresso real; o botão CANCELAR interrompe de verdade (FFmpeg é encerrado, arquivos parciais são removidos).
+2. **RESULTADOS**: preview, comparar dois cortes, detalhes (Viral Score por componente, músicas recomendadas, nota sobre o crop), reenquadrar (rastreado ↔ fit com fundo desfocado), abrir no editor, exportar MP4 ou ZIP (com `tiktake_manifest.json`), excluir e gerar nova seleção.
+3. **CONVERTER**: arraste vídeos ou clique para escolher → MP4 ou MP3. Resolução, fps, qualidade/bitrate, nome e destino. Nunca sobrescreve arquivos existentes.
+4. **CONFIGURAÇÕES**: idioma, pastas, padrões, fontes de descoberta, chaves (guardadas no cofre do sistema), IA opcional, biblioteca de músicas, tendências do YouTube Music (apenas YouTube, rotulado como tal).
+
+### Formatos
+
+| Formato | Fonte 16:9 | Fonte vertical | Fonte 4:3 |
+|---|---|---|---|
+| **16:9** (padrão) | Sem crop, resolução nativa (até 1920×1080) | Quadro inteiro centralizado sobre fundo desfocado (*fit*), nunca um crop que corte 2/3 da imagem | Crop leve rastreado |
+| 9:16 | Crop rastreado (segue movimento/pessoa) ou *fit* | Nativo | Crop rastreado |
+| 1:1 | Crop rastreado | Crop rastreado | Crop rastreado |
+
+O upscale é limitado a 1,8×; quando a fonte é pequena demais, o app entrega uma resolução menor e explica na nota do clipe.
 
 Saída: `<pasta de saída>/<Artista>/<AAAA-MM-DD_HH-MM-SS>/TikTake_<Artista>_NN_mmss-mmss.mp4`, junto com `tiktake_manifest.json` e `tiktake_timestamps.csv`.
 
@@ -73,6 +85,8 @@ cargo test -p tiktake-core
 npm run build
 ```
 
+`npm run build` roda antes `scripts/check-i18n.mjs`, que falha se algum texto `t("…")` da interface não tiver tradução pt-BR em `src/lib/i18n.pt.ts`.
+
 Build de produção com instaladores (no Windows: NSIS + MSI):
 
 ```powershell
@@ -88,7 +102,7 @@ Os instaladores ficam em `target/release/bundle/nsis/` e `target/release/bundle/
 cargo run -p tiktake-core --bin tiktake-cli -- generate --artist "Nome" --local video.mp4 --out ./out --no-remote
 ```
 
-Outros subcomandos: `discover <artista>` (usa `YOUTUBE_API_KEY` do ambiente, se existir), `analyze <video>`, `music <arquivo|pasta>`, `convert <entrada> mp4|mp3 <pasta>`.
+Opções úteis: `--orientation horizontal|vertical|square` e a variável `TIKTAKE_LANG=pt-BR` para mensagens em português. Outros subcomandos: `discover <artista>` (usa `YOUTUBE_API_KEY` do ambiente, se existir), `analyze <video>`, `music <arquivo|pasta>`, `convert <entrada> mp4|mp3 <pasta>`.
 
 Mídia de teste sintética (nenhum conteúdo real): `scripts/make-testdata.sh` gera `testdata/`.
 
@@ -104,7 +118,7 @@ tiktake/
 │       ├── analysis/           frames (nitidez, movimento, exposição, cor, pele, saliência, cortes), áudio
 │       ├── sources.rs          validação, licença, download autorizado
 │       ├── highlights.rs       janelas candidatas, snapping, filtros de qualidade, seleção diversa
-│       ├── crop.rs             trajetória do enquadramento 9:16, fallback fit+blur
+│       ├── crop.rs             enquadramento 16:9 / 9:16 / 1:1, fallback fit+blur
 │       ├── render.rs           corte e encode (H.264/AAC), thumbnails
 │       ├── music.rs            BPM, energia, brilho, graves, categorias, recomendação
 │       ├── viral.rs            Viral Score (8 componentes + justificativa)

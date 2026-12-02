@@ -33,6 +33,8 @@ pub struct AppSettings {
     pub ai_enabled: bool,
     pub ai_model: String,
     pub ai_max_requests: usize,
+    /// "auto" (system), "en" or "pt-BR".
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -48,7 +50,7 @@ impl Default for AppSettings {
             min_duration: 15.0,
             max_duration: 30.0,
             max_output_height: 1920,
-            orientation: Orientation::Vertical,
+            orientation: Orientation::Horizontal,
             style: VisualStyle::Auto,
             audio_mode: AudioMode::Original,
             max_sources: 6,
@@ -62,6 +64,7 @@ impl Default for AppSettings {
             ai_enabled: false,
             ai_model: crate::ai::DEFAULT_MODEL.into(),
             ai_max_requests: 10,
+            language: "auto".into(),
         }
     }
 }
