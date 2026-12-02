@@ -1,0 +1,25 @@
+# build output
+/target/
+/dist/
+/node_modules/
+*.tsbuildinfo
+src-tauri/gen/
+
+# bundled FFmpeg binaries (fetched by scripts/fetch-ffmpeg.ps1, never committed)
+src-tauri/resources/ffmpeg/*
+!src-tauri/resources/ffmpeg/README.txt
+
+# generated test media (scripts/make-testdata.sh)
+/testdata/
+
+# local secrets / env (TikTake itself keeps keys in the OS keychain)
+.env
+.env.*
+*.pem
+*.key
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

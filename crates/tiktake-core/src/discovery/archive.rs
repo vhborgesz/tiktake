@@ -1,0 +1,155 @@
+//! Internet Archive (archive.org). Items with a Creative Commons / Public Domain
+//! `licenseurl` are processable. Items without a license are listed as
+//! UNVERIFIED and are never processed automatically.
+
+use super::commons::get_json_with_retry;
+use super::{artist_match, classify_title, strip_html};
+use crate::ffmpeg::Cancel;
+use crate::models::{Platform, Processability, SourceCandidate};
+use anyhow::Result;
+use serde_json::Value;
+
+const VIDEO_FORMATS: &[&str] = &["h.264", "mpeg4", "512kb mpeg4", "matroska", "webm", "ogg video", "quicktime", "h.264 ia"];
+
+fn license_ok(url: &str) -> bool {
+    let u = url.to_lowercase();
+    u.contains("creativecommons.org") || u.contains("publicdomain")
+}
+
+fn str_or_first(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(a) => a.first().and_then(|x| x.as_str()).map(String::from),
+        _ => None,
+    }
+}
+
+pub fn search(artist: &str, cancel: &Cancel) -> Result<Vec<SourceCandidate>> {
+    let a = artist.trim().replace('"', "");
+    let q = format!("(title:(\"{a}\") OR subject:(\"{a}\") OR creator:(\"{a}\") OR description:(\"{a}\")) AND mediatype:(movies)");
+    let mut params: Vec<(&str, String)> = vec![("q", q.clone()), ("rows", "40".into()), ("output", "json".into()), ("sort[]", "downloads desc".into())];
+    for f in ["identifier", "title", "description", "date", "licenseurl", "creator", "downloads"] {
+        params.push(("fl[]", f.into()));
+    }
+    let v = get_json_with_retry("https://archive.org/advancedsearch.php", &params)?;
+    let mut docs = v["response"]["docs"].as_array().cloned().unwrap_or_default();
+    // Inspect the items most clearly about the artist first.
+    docs.sort_by(|x, y| {
+        let m = |d: &Value| artist_match(artist, &str_or_first(&d["title"]).unwrap_or_default(), str_or_first(&d["creator"]).as_deref(), None);
+        m(y).partial_cmp(&m(x)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut out = Vec::new();
+    let mut detailed = 0;
+    for d in docs {
+        cancel.check()?;
+        let id = d["identifier"].as_str().unwrap_or_default().to_string();
+        let title = str_or_first(&d["title"]).unwrap_or_else(|| id.clone());
+        let desc = str_or_first(&d["description"]).map(|s| strip_html(&s));
+        let creator = str_or_first(&d["creator"]);
+        let am = artist_match(artist, &title, creator.as_deref(), desc.as_deref());
+        if am < 0.6 {
+            continue;
+        }
+        let lic = d["licenseurl"].as_str().map(String::from);
+        let licensed = lic.as_deref().map(license_ok).unwrap_or(false);
+        let mirrored = id.starts_with("youtube-") || desc.as_deref().map(|s| s.contains("youtube.com")).unwrap_or(false);
+        let mut c = SourceCandidate {
+            id: format!("ia:{id}"),
+            platform: Platform::InternetArchive,
+            title: title.clone(),
+            url: format!("https://archive.org/details/{id}"),
+            channel: creator,
+            thumbnail: Some(format!("https://archive.org/services/img/{id}")),
+            duration_sec: None,
+            published_at: d["date"].as_str().map(String::from),
+            description: desc.map(|s| s.chars().take(600).collect()),
+            category: classify_title(&title).unwrap_or("appearance").to_string(),
+            query: q.clone(),
+            artist_match: am,
+            official: false,
+            license: lic.clone(),
+            license_url: lic.clone(),
+            processability: Processability::Unverified,
+            processability_reason: String::new(),
+            download_url: None,
+            embed_url: Some(format!("https://archive.org/embed/{id}")),
+            width: None,
+            height: None,
+            file_size: None,
+            mime: None,
+            relevance: 0.0,
+            suggested_timestamps: vec![],
+            local_path: None,
+            validation: None,
+        };
+        // Only fetch file listings for the most promising items (keeps the run fast).
+        let mut inspected = false;
+        if detailed < 20 {
+            detailed += 1;
+            if let Ok(meta) = get_json_with_retry(&format!("https://archive.org/metadata/{id}"), &[]) {
+                pick_file(&id, &meta, &mut c);
+                inspected = true;
+            }
+        }
+        let third_party = looks_third_party(&title);
+        c.processability_reason = if !inspected {
+            "File list not inspected in this run (lower ranked). Open the item page to check it.".into()
+        } else if c.download_url.is_none() {
+            c.processability = Processability::Unavailable;
+            "No playable video file found in this item.".into()
+        } else if licensed && !mirrored && !third_party {
+            c.processability = Processability::Processable;
+            format!("License declared by the uploader ({}) — processing allowed under its terms (attribution / non-commercial). TikTake cannot verify the uploader owns the content.", lic.clone().unwrap_or_default())
+        } else if third_party {
+            "Title suggests label/third-party material (official video, audio, leak or album) uploaded by someone else — a declared license cannot be trusted. Not processed.".into()
+        } else if mirrored {
+            "Appears to be a mirror of third-party (YouTube) content — rights cannot be verified. Not processed.".into()
+        } else {
+            "No license declared on this item — rights cannot be verified. Not processed unless you confirm you hold the rights.".into()
+        };
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// Titles that almost always mean copyrighted label material re-uploaded by a third party.
+pub fn looks_third_party(title: &str) -> bool {
+    let t = super::normalize(title);
+    let t = format!(" {t} ");
+    [" official video ", " official music video ", " music video ", " official audio ", " unreleased ", " leak ", " leaked ", " full album ", " deluxe ", " lyrics ", " lyric video ", " visualizer ", " snippet ", " vevo "]
+        .iter()
+        .any(|k| t.contains(k))
+}
+
+fn pick_file(id: &str, meta: &Value, c: &mut SourceCandidate) {
+    let files = meta["files"].as_array().cloned().unwrap_or_default();
+    let mut best: Option<(f64, &Value)> = None;
+    for f in &files {
+        let fmt = f["format"].as_str().unwrap_or("").to_lowercase();
+        if !VIDEO_FORMATS.iter().any(|v| fmt == *v || fmt.contains(v)) {
+            continue;
+        }
+        let h: f64 = f["height"].as_str().and_then(|x| x.parse().ok()).unwrap_or(360.0);
+        let size: f64 = f["size"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+        // Prefer higher resolution, then mp4, then originals; cap at ~4 GB.
+        if size > 4.0e9 {
+            continue;
+        }
+        let score = h.min(1080.0) + if fmt.contains("mpeg4") || fmt.contains("h.264") { 50.0 } else { 0.0 } + if f["source"] == "original" { 10.0 } else { 0.0 };
+        if best.map(|(s, _)| score > s).unwrap_or(true) {
+            best = Some((score, f));
+        }
+    }
+    if let Some((_, f)) = best {
+        let name = f["name"].as_str().unwrap_or_default();
+        let enc: String = name.split('/').map(|p| urlencoding::encode(p).into_owned()).collect::<Vec<_>>().join("/");
+        c.download_url = Some(format!("https://archive.org/download/{id}/{enc}"));
+        c.width = f["width"].as_str().and_then(|x| x.parse().ok());
+        c.height = f["height"].as_str().and_then(|x| x.parse().ok());
+        c.file_size = f["size"].as_str().and_then(|x| x.parse().ok());
+        c.duration_sec = f["length"].as_str().and_then(|x| {
+            x.parse::<f64>().ok().or_else(|| Some(x.split(':').fold(0.0, |a, p| a * 60.0 + p.parse::<f64>().unwrap_or(0.0))))
+        });
+        c.mime = f["format"].as_str().map(String::from);
+    }
+}

@@ -1,0 +1,114 @@
+# Relatório de testes — TikTake 0.1.0
+
+Data: 2026-12-02 · Ambiente: contêiner Linux x86_64 (sem GPU), Rust 1.97, Node 22, FFmpeg 6.1.1, WebKitGTK (Tauri 2) sob Xvfb.
+
+> **Sobre os dados de teste.** Todo o material usado é **sintético** e foi gerado por `scripts/make-testdata.sh` (padrões de teste do FFmpeg, fractais, blocos coloridos, tons e cliques). Nenhum resultado abaixo vem de footage real de artistas. Nomes como "Nova Test" são artistas fictícios de teste.
+
+## Resumo
+
+| Área | Resultado |
+|---|---|
+| Testes unitários (`cargo test --workspace`) | **13/13 passam** |
+| Type-check + bundle do frontend (`npm run build`) | OK (JS 250 kB / 76 kB gzip) |
+| Crate desktop (`cargo build -p tiktake`) | Compila sem warnings |
+| App real (debug) sob Xvfb, fluxo GENERATE → RESULTS → CONVERT | OK, ver §3 |
+| Build Windows | **Não executado aqui** (ver §6). Workflow de CI pronto, não executado ainda |
+
+## 1. Testes unitários
+
+`crates/tiktake-core`, 13 testes:
+
+| Teste | Verifica |
+|---|---|
+| `analysis::frame::flat_vs_detailed` | Métricas de nitidez/contraste distinguem quadro liso de quadro detalhado |
+| `analysis::frame::tracks_skin_on_right` | O centro do crop segue um sujeito à direita (> 0,78) |
+| `crop::sizes` | Tamanho de saída 9:16 com limite de upscale de 1,8× |
+| `crop::expr` | Expressão `crop` por partes com vírgulas escapadas |
+| `discovery::matching` | Normalização e correspondência do nome do artista |
+| `discovery::queries::plan_is_specific_and_interleaved` | Plano de buscas específico e intercalado por categoria |
+| `discovery::local::blocks_platforms` | URLs diretas de plataformas de streaming ficam só como preview |
+| `discovery::youtube::iso` / `chapters` | Duração ISO-8601 e capítulos da descrição (timestamps sugeridos) |
+| `music::detects_tempo_of_click_tracks` | 75, 92, 128, 140, 150 e 170 BPM, com e sem graves, erro < 3% |
+| `music::no_tempo_for_a_beatless_drone` | Drone sem pulso → "sem BPM" em vez de um palpite |
+| `models::pipeline_event_fields_are_camel_case` | Regressão do bug real descrito em §4.1 |
+| `viral::strong_take_scores_high` | Um take forte pontua alto, com componentes no intervalo |
+
+## 2. Pipeline via CLI (`tiktake-cli`, mídia sintética)
+
+| Caso | Esperado | Obtido |
+|---|---|---|
+| `synthetic_scenes.mp4` (95 s; trechos de movimento, estático, fractal, desfocado e bloco "pele") | Cortes de cena detectados; trechos estático e desfocado rejeitados | 11 cortes; destaques em 00:37–00:55 (fractal), 01:15–01:30 e 00:03–00:19; nenhum no trecho estático ou desfocado |
+| Pedido de 5 highlights com só 3 momentos bons | Entregar 3 e avisar | 3 entregues + nota "Only 3 moment(s) met the quality bar… Weak cuts were not used" |
+| `synthetic_black.avi` (quase preto) | Nenhum clipe | 0 de 51 janelas passam; etapas 8–9 *Skipped*; status `completed` com 0 highlights |
+| `synthetic_short.mkv` (8 s) | Ignorado com motivo | `Skipped "synthetic_short": Too short (8s) for a 15s highlight` |
+| `synthetic_vertical.mp4` (1080×1920 nativo) | Sem crop, resolução nativa | 1080×1920, modo `Native` |
+| Fonte 1280×720 → 9:16 | Upscale limitado | 728×1296 (1,8×) com nota explicando o motivo |
+| `synthetic_moving_subject.mp4` (sujeito a 36 px/s) | Crop rastreado acompanha | Modo `Tracked`; o sujeito permanece no quadro (conferido na thumbnail e nos frames) |
+| `--audio mute` | Só stream de vídeo | Arquivo sem stream de áudio |
+| `--audio mix` + biblioteca | Faixa recomendada mixada | H.264 728×1296 + AAC; faixa "Ambient 80" (match 73) |
+| `--cancel-after 3` | Status cancelado, FFmpeg encerrado | `"status": "cancelled"`, "Run cancelled by user" |
+| Saídas | MP4 + manifest + CSV | `TikTake_<Artista>_NN_mmss-mmss.mp4`, `tiktake_manifest.json`, `tiktake_timestamps.csv` |
+
+### Música (BPM e categoria)
+
+| Faixa sintética | BPM real | Detectado | Categoria |
+|---|---|---|---|
+| Rage 140 | 140 | 139,7 | Aggressive |
+| Dark 150 | 150 | 152,0 | Aggressive |
+| Ambient 80 (pad com pulso) | 80 | 80,7 | Atmospheric |
+| Ambient (drone sem pulso, versão do script) | — | sem BPM | Atmospheric |
+
+### Conversor
+
+| Caso | Resultado |
+|---|---|
+| MKV → MP4, AVI → MP4, 480p | OK (H.264/AAC, faststart) |
+| MP4 → MP3 320 kbps com fonte de ~131 kbps | OK + aviso: "Source audio is ~131 kbps; encoding at 320 kbps does not improve quality." |
+| MP3 de vídeo sem áudio | Erro claro: `input has no audio stream` |
+| Cancelamento | `cancelled`; nenhum arquivo parcial deixado (`.part` removido) |
+| Nome já existente | Novo nome com sufixo, nunca sobrescreve |
+
+## 3. App desktop real (Tauri, debug build, Xvfb 1440×900)
+
+Conduzido com `xdotool` no binário real, sem dados simulados. Configuração de teste: pasta de footage com dois vídeos sintéticos em `Nova Test/`, biblioteca de música com as 3 faixas sintéticas, descoberta remota desligada.
+
+* **GENERATE**: digitar "Nova Test" → GENERATE. As 12 etapas avançaram com progresso real (ex.: *Analyzing footage 88%*, *Rendering clip 3/3 86%*). Fontes mostradas como *Processable · User-provided* com poster frame. Resultado: 3 de 3 highlights (Viral Score 74, 64, 64) com thumbnails.
+* **RESULTS**: grade com preview, duração, score, justificativa, música recomendada e tags. A badge *Fit framing* aparece no clipe que caiu no fallback. O modal de detalhes mostra os 8 componentes do score, metadados, a nota de upscale e 3 músicas recomendadas.
+* **CONVERT**: 2 arquivos escolhidos pelo diálogo nativo → probe exibido (resolução, duração, fps, tamanho, "no audio") → Convert → 100%, 700 kB e 987 kB, botões abrir e mostrar na pasta.
+* **SETTINGS**: status do FFmpeg, pastas, padrões, toggles de descoberta, chaves (somente mascaradas), aviso de custo da IA, biblioteca de músicas, chart do YouTube (exige chave).
+
+## 4. Bugs encontrados e corrigidos nesta rodada
+
+1. **Eventos do pipeline nunca chegavam à interface.** Em um enum, `serde(rename_all)` só renomeia as variantes, então os campos saíam como `run_id` e o filtro `runId` do frontend descartava tudo: a UI ficava em 0/12 enquanto o backend terminava. Corrigido com `rename_all_fields` + teste de regressão.
+2. **Thumbnails quebradas.** O escopo do protocolo `asset:` do Tauri recusa pastas com ponto (`.thumbs`). Corrigido (`requireLiteralLeadingDot: false`).
+3. **Etapa de música dizia "sem biblioteca"** com a pasta configurada. A pasta agora é importada automaticamente (arquivos novos, cancelável).
+4. **BPM**: o bônus de subdivisão puxava pulsos limpos para metade do tempo (150 → 76), e tons estáticos recebiam BPM espúrio. Agora há consistência métrica em 2L, verificação explícita de dobra e um *gate* de variação do fluxo espectral (sem pulso → sem BPM).
+5. **Categoria**: pad ambiente classificado como "Melodic Rap". Agora, poucos ataques + pouca dinâmica → Atmospheric.
+6. **UI**: anel de foco dentro do campo de busca, `<select>` e spinners em tema claro, string de versão do FFmpeg com copyright, e rótulo "Artist recognition" (sugeria reconhecimento facial, que não existe), renomeado para "Person on screen + source match".
+
+## 5. Descoberta online
+
+* **Internet Archive e Wikimedia Commons**: as buscas funcionaram em testes anteriores (resultados reais filtrados por licença). Para artistas de hip-hop atuais, quase nada é *processable*, e isso é o esperado: o app mostra as fontes como *unverified*/*preview* em vez de processá-las.
+* O download a partir de `dn*.ca.archive.org` e parte das chamadas ao Commons (HTTP 429, IP de saída compartilhado) foram bloqueados **pela rede deste ambiente**, então o fluxo completo "baixar do Commons/Archive → highlight" não foi validado ponta a ponta aqui.
+* **YouTube**: não testado ao vivo (não há chave neste ambiente). O parse de respostas, a duração ISO e os capítulos estão cobertos por testes unitários.
+* **IA (Claude)**: não testada ao vivo (sem chave, e serviço pago). O caminho está desligado por padrão.
+
+## 6. Build Windows
+
+* A compilação cruzada (`cargo xwin`) falhou porque a rede deste ambiente bloqueia o download do SDK/CRT do MSVC (`aka.ms` → 403 do proxy). Mesmo que funcionasse, geraria um `.exe` sem teste em Windows real.
+* `.github/workflows/windows-build.yml` compila em `windows-latest`: frontend, testes do núcleo, download do FFmpeg (`scripts/fetch-ffmpeg.ps1`) e `tauri build` → instaladores NSIS e MSI como artefatos. **Esse workflow ainda não foi executado**; a primeira execução no GitHub é o teste real do build Windows.
+* Código específico de Windows: `CREATE_NO_WINDOW` nos subprocessos do FFmpeg, `windows_subsystem = "windows"` em release, keyring `windows-native`.
+
+## Limitações conhecidas
+
+* **Presença do artista** é estimada (pixels com tom de pele, saliência e metadados da fonte). Não há reconhecimento facial de identidade, então o app não garante que a pessoa no quadro é o artista.
+* **Crop rastreado** segue a saliência (movimento, bordas, pele), não um detector neural de rosto. Em cenas com várias pessoas ele pode escolher a errada; nesse caso, use o reenquadramento *Fit* no Results.
+* **Categorias musicais** são heurísticas a partir de BPM, energia, brilho, graves e dinâmica, não um classificador treinado. O BPM de faixas com tempo ambíguo (trap em "half-time") pode sair dobrado ou pela metade.
+* **Viral Score** é uma estimativa interna de retenção; não prevê views.
+* **Licença do Internet Archive** é a declarada por quem enviou e não pode ser verificada pelo app.
+* **Preview de vídeo local no Linux**: o WebKitGTK precisa do plugin GStreamer para `asset://` (o Tauri o baixa em `tauri dev`/`tauri build`). No teste sob Xvfb com binário debug, os vídeos não tocaram dentro do app (os posters, sim). No Windows (WebView2) essa limitação não existe, mas isso ainda não foi verificado em uma máquina Windows.
+* **Desempenho**: a análise é single-thread por vídeo e decodifica a 4 fps em 256 px (2 fps acima de 20 min, 1 fps acima de 1 h). Vídeos longos levam alguns minutos.
+
+## Capturas de tela
+
+Tiradas do app real durante o teste da §3 (mídia sintética): [`docs/screenshots/`](screenshots/). A captura de Settings é anterior à correção do tema dos `<select>` (§4.6). As capturas de Generate, pipeline e Results usam o build debug. O build release (`tauri build --no-bundle`) também foi aberto e carregou o frontend embutido sem servidor de desenvolvimento.
