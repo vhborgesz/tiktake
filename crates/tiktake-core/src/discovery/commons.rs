@@ -2,7 +2,7 @@
 //! processable (attribution is recorded and must be credited when publishing).
 
 use super::{artist_match, classify_title, http, strip_html};
-use crate::models::{Platform, Processability, SourceCandidate};
+use crate::models::{Platform, Processability, SourceCandidate, RightsStatus};
 use anyhow::{bail, Result};
 use serde_json::Value;
 
@@ -35,7 +35,7 @@ pub(crate) fn get_json_with_retry(url: &str, query: &[(&str, String)]) -> Result
     bail!("request failed")
 }
 
-fn is_free_license(short: &str, url: &str) -> bool {
+pub(crate) fn is_free_license(short: &str, url: &str) -> bool {
     let s = short.to_lowercase();
     s.starts_with("cc") || s.contains("public domain") || s.starts_with("pd") || s.contains("gfdl") || url.contains("creativecommons.org")
 }
@@ -73,10 +73,16 @@ pub fn search(artist: &str) -> Result<Vec<SourceCandidate>> {
         let lic_url = field("LicenseUrl").unwrap_or_default();
         let am = artist_match(artist, &title, None, desc.as_deref());
         let free = is_free_license(&lic, &lic_url);
-        let (proc_, reason) = if free {
-            (Processability::Processable, tr!("Free license ({lic}) — processing allowed. Credit: {}.", "Licença livre ({lic}) — processamento permitido. Crédito: {}.", author.clone().unwrap_or_else(|| crate::i18n::t("see file page", "veja a página do arquivo").into())))
+        // Commons serves every file publicly: always technically processable.
+        let proc_ = Processability::Processable;
+        let reason: String = crate::i18n::t("Public file hosted by Wikimedia Commons.", "Arquivo público hospedado no Wikimedia Commons.").into();
+        let credit = author.clone().unwrap_or_else(|| crate::i18n::t("see file page", "veja a página do arquivo").into());
+        let (rights, rights_note) = if free {
+            (RightsStatus::Licensed, tr!("Free license ({lic}). Credit: {credit}.", "Licença livre ({lic}). Crédito: {credit}."))
+        } else if lic.is_empty() {
+            (RightsStatus::Unknown, crate::i18n::t("No license information on the file page.", "Sem informação de licença na página do arquivo.").into())
         } else {
-            (Processability::Unverified, crate::i18n::t("License could not be verified as free.", "Não foi possível confirmar que a licença é livre.").into())
+            (RightsStatus::Unknown, tr!("License \"{lic}\" is not a recognised free license — check the file page.", "A licença \"{lic}\" não é uma licença livre reconhecida — confira a página do arquivo."))
         };
         let page = ii["descriptionurl"].as_str().unwrap_or("").to_string();
         out.push(SourceCandidate {
@@ -97,6 +103,8 @@ pub fn search(artist: &str) -> Result<Vec<SourceCandidate>> {
             license_url: Some(lic_url).filter(|s| !s.is_empty()),
             processability: proc_,
             processability_reason: reason,
+            rights,
+            rights_note: Some(rights_note),
             download_url: ii["url"].as_str().map(String::from),
             embed_url: None,
             width: ii["width"].as_u64().map(|x| x as u32),

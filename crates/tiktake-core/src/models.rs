@@ -24,18 +24,35 @@ impl Platform {
     }
 }
 
-/// Whether TikTake may download and process the media file.
+/// Whether TikTake can technically obtain and read the media file.
+/// This is purely technical: copyright / license information lives in [`RightsStatus`]
+/// and never blocks processing on its own.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Processability {
-    /// License / ownership allows local processing (free license, user-owned file, rights confirmed).
+    /// The file is available (local file, or offered for download by the source) and can be processed.
     Processable,
-    /// Platform does not allow external processing: official player preview only.
+    /// The platform offers no official way to obtain the file (e.g. YouTube): preview, timestamps
+    /// and opening at the source only, unless you attach your own copy of the file.
     PreviewOnly,
-    /// A file exists but the license could not be verified. Not processed unless the user confirms rights.
+    /// Legacy value stored by runs made before v0.2 (license-gated). Not produced any more.
     Unverified,
-    /// Source is gone, inaccessible or in an unsupported format.
+    /// Source is gone, inaccessible, too short or in an unsupported format.
     Unavailable,
+}
+
+/// What is known about the usage rights of a source. Informational only:
+/// it is shown to the user and written to the manifest, but it is not a processing gate.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RightsStatus {
+    /// The source declares an open license (Creative Commons, public domain...). Declared, not legally verified.
+    Licensed,
+    /// You supplied the file or link; you are responsible for having the right to use it.
+    UserProvided,
+    /// No license information at the source. This is missing information, not a restriction.
+    #[default]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +88,11 @@ pub struct SourceCandidate {
     pub license_url: Option<String>,
     pub processability: Processability,
     pub processability_reason: String,
+    #[serde(default)]
+    pub rights: RightsStatus,
+    /// Known concerns about the rights (e.g. looks like a re-upload). Informational.
+    #[serde(default)]
+    pub rights_note: Option<String>,
     pub download_url: Option<String>,
     pub embed_url: Option<String>,
     pub width: Option<u32>,
@@ -140,8 +162,18 @@ pub enum CropMode {
 #[serde(rename_all = "camelCase")]
 pub struct DirectUrlInput {
     pub url: String,
-    /// User explicitly states they own / are licensed to process this file.
+    /// Kept for compatibility with older clients; no longer required to process a URL.
+    #[serde(default)]
     pub rights_confirmed: bool,
+}
+
+/// A YouTube link used as a project source, optionally with your own copy of the video file
+/// (for example downloaded from YouTube Studio) so it can be processed.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YoutubeSourceInput {
+    pub url: String,
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +191,10 @@ pub struct GenerateOptions {
     pub audio_mode: AudioMode,
     pub local_files: Vec<String>,
     pub direct_urls: Vec<DirectUrlInput>,
+    /// YouTube links used as sources (metadata + preview; processed when a file is attached).
+    pub youtube_sources: Vec<YoutubeSourceInput>,
+    /// Skip online discovery: use only the files and links given above.
+    pub only_provided: bool,
     /// Max authorized sources downloaded + analysed in one run.
     pub max_sources: usize,
     pub use_ai: bool,
@@ -179,6 +215,8 @@ impl Default for GenerateOptions {
             audio_mode: AudioMode::Original,
             local_files: vec![],
             direct_urls: vec![],
+            youtube_sources: vec![],
+            only_provided: false,
             max_sources: 6,
             use_ai: false,
             output_dir: None,
@@ -276,7 +314,7 @@ pub const STAGES: [&str; 12] = [
     "Searching for artist",
     "Discovering videos",
     "Validating sources",
-    "Collecting authorized footage",
+    "Collecting footage",
     "Analyzing footage",
     "Detecting highlights",
     "Selecting best moments",

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { open, save, ask } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
-import { Columns2, Download, ExternalLink, FileArchive, Film, FolderOpen, RefreshCw, Trash2, Wand2, Info } from "lucide-react";
-import { api, fileSrc, waitJob, type CropMode, type Highlight, type RunSummary } from "../lib/api";
+import { Columns2, Download, ExternalLink, FileArchive, Film, FolderOpen, RefreshCw, Trash2, Wand2, Info, Scissors, Save } from "lucide-react";
+import { api, optionsFromSettings, fileSrc, waitJob, type CropMode, type Highlight, type RunSummary } from "../lib/api";
 import { platformLabel, ts } from "../lib/format";
 import { useStore } from "../lib/store";
 import { HighlightCard } from "../components/HighlightCard";
+import { TakeEditor } from "../components/TakeEditor";
 import { Badge, Button, Empty, Modal, Progress, ScoreRing } from "../components/ui";
 import { fmtDate, scoreLabel, t, tk } from "../lib/i18n";
 
@@ -16,6 +17,7 @@ export default function Results() {
   const [selected, setSelected] = useState<string[]>([]);
   const [detail, setDetail] = useState<Highlight | null>(null);
   const [compare, setCompare] = useState(false);
+  const [editing, setEditing] = useState<Highlight | null>(null);
   const [busy, setBusy] = useState<{ label: string; progress: number | null } | null>(null);
 
   const load = useCallback(async () => {
@@ -83,10 +85,11 @@ export default function Results() {
   const regenerate = async () => {
     if (!currentRun || !settings) return;
     try {
+      // Same artist; when the run had no artist, reuse the run's own source files.
+      const own = Array.from(new Set(items.filter((h) => h.runId === currentRun.runId).map((h) => h.sourcePath)));
       const id = await api.startGenerate({
-        artist: currentRun.artist, count: settings.count, minDuration: settings.minDuration, maxDuration: settings.maxDuration,
-        maxOutputHeight: settings.maxOutputHeight, orientation: settings.orientation, categories: [], style: settings.style,
-        audioMode: settings.audioMode, localFiles: [], directUrls: [], maxSources: settings.maxSources, useAi: false, outputDir: null,
+        ...optionsFromSettings(settings, false), artist: currentRun.artist,
+        localFiles: currentRun.artist ? [] : own, onlyProvided: !currentRun.artist,
       });
       startRun(id, currentRun.artist);
       setPage("generate");
@@ -131,7 +134,11 @@ export default function Results() {
       </div>
 
       <Modal open={!!detail} onClose={() => setDetail(null)} title={detail ? `Highlight ${String(detail.index).padStart(2, "0")} · ${detail.artist || t("Your footage")}` : ""} wide>
-        {detail && <Detail h={detail} onRerender={rerender} onDelete={() => remove([detail.id])} />}
+        {detail && <Detail h={detail} onRerender={rerender} onDelete={() => remove([detail.id])} onEdit={() => { setEditing(detail); setDetail(null); }} />}
+      </Modal>
+
+      <Modal open={!!editing} onClose={() => setEditing(null)} title={editing ? `${t("Edit take")} ${String(editing.index).padStart(2, "0")} · ${editing.sourceTitle}` : ""} wide>
+        {editing && <TakeEditor target={{ kind: "edit", h: editing }} onCancel={() => { setDetail(editing); setEditing(null); }} onDone={async (n) => { setEditing(null); await load(); setDetail(n); }} />}
       </Modal>
 
       <Modal open={compare && sel.length === 2} onClose={() => setCompare(false)} title={t("Compare")} wide>
@@ -163,14 +170,23 @@ function ScoreBars({ h }: { h: Highlight }) {
   );
 }
 
-function Detail({ h, onRerender, onDelete }: { h: Highlight; onRerender: (h: Highlight, m: CropMode) => void; onDelete: () => void }) {
-  const { info } = useStore();
+function Detail({ h, onRerender, onDelete, onEdit }: { h: Highlight; onRerender: (h: Highlight, m: CropMode) => void; onDelete: () => void; onEdit: () => void }) {
+  const { info, toast } = useStore();
+  const saveAs = async () => {
+    const name = h.filePath.split(/[\\/]/).pop() ?? "take.mp4";
+    const dest = await save({ title: t("Save MP4"), defaultPath: name, filters: [{ name: "MP4", extensions: ["mp4"] }] });
+    if (!dest) return;
+    try {
+      await api.copyFile(h.filePath, dest);
+      toast(t("Saved to {path}", { path: dest }), "ok");
+    } catch (e) { toast(String(e), "error"); }
+  };
   const alt: CropMode = h.cropMode === "fitBlur" ? "tracked" : "fitBlur";
   const wide = h.width > h.height;
   return (
     <div className={`grid gap-0 ${wide ? "" : "md:grid-cols-[minmax(0,380px)_1fr]"}`}>
       <div className="flex items-center justify-center bg-black p-4">
-        <video key={h.filePath} src={fileSrc(h.filePath)} poster={fileSrc(h.thumbPath)} controls autoPlay className={`${wide ? "max-h-[52vh] w-full" : "max-h-[70vh]"} rounded-lg`} />
+        <video key={h.filePath} src={fileSrc(h.filePath)} poster={fileSrc(h.thumbPath)} controls autoPlay className={`${wide ? "max-h-[40vh] w-full" : "max-h-[60vh]"} rounded-lg`} />
       </div>
       <div className="flex flex-col gap-5 p-6">
         <div className="flex items-start gap-4">
@@ -215,7 +231,9 @@ function Detail({ h, onRerender, onDelete }: { h: Highlight; onRerender: (h: Hig
           )}
         </div>
         <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-          <Button size="sm" variant="primary" icon={<ExternalLink size={13} />} onClick={() => openPath(h.filePath)}>{t("Open in editor")}</Button>
+          <Button size="sm" variant="primary" icon={<Scissors size={13} />} onClick={onEdit}>{t("Edit cut")}</Button>
+          <Button size="sm" icon={<Save size={13} />} onClick={saveAs}>{t("Save MP4…")}</Button>
+          <Button size="sm" icon={<ExternalLink size={13} />} onClick={() => openPath(h.filePath)}>{t("Open in editor")}</Button>
           <Button size="sm" icon={<FolderOpen size={13} />} onClick={() => revealItemInDir(h.filePath)}>{t("Show in folder")}</Button>
           {h.cropMode !== "native" && <Button size="sm" icon={<Wand2 size={13} />} onClick={() => onRerender(h, alt)}>{alt === "fitBlur" ? t("Alternative: full frame + blur") : t("Alternative: tracked crop")}</Button>}
           {h.sourcePlatform !== "localFile" && <Button size="sm" icon={<ExternalLink size={13} />} onClick={() => openUrl(h.sourceUrl)}>{t("Source page")}</Button>}

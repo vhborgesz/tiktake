@@ -1,11 +1,11 @@
-//! Internet Archive (archive.org). Items with a Creative Commons / Public Domain
-//! `licenseurl` are processable. Items without a license are listed as
-//! UNVERIFIED and are never processed automatically.
+//! Internet Archive (archive.org). Every item that offers a public video file is
+//! processable (the Archive serves it for download). The declared license, if any,
+//! is reported separately as rights information and never blocks processing.
 
 use super::commons::get_json_with_retry;
 use super::{artist_match, classify_title, strip_html};
 use crate::ffmpeg::Cancel;
-use crate::models::{Platform, Processability, SourceCandidate};
+use crate::models::{Platform, Processability, RightsStatus, SourceCandidate};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -69,8 +69,10 @@ pub fn search(artist: &str, cancel: &Cancel) -> Result<Vec<SourceCandidate>> {
             official: false,
             license: lic.clone(),
             license_url: lic.clone(),
-            processability: Processability::Unverified,
+            processability: Processability::Processable,
             processability_reason: String::new(),
+            rights: if licensed { RightsStatus::Licensed } else { RightsStatus::Unknown },
+            rights_note: None,
             download_url: None,
             embed_url: Some(format!("https://archive.org/embed/{id}")),
             width: None,
@@ -92,24 +94,45 @@ pub fn search(artist: &str, cancel: &Cancel) -> Result<Vec<SourceCandidate>> {
             }
         }
         let third_party = looks_third_party(&title);
-        c.processability_reason = if !inspected {
-            crate::i18n::t("File list not inspected in this run (lower ranked). Open the item page to check it.", "Lista de arquivos não inspecionada nesta execução (posição mais baixa no ranking). Abra a página do item para conferir.").into()
-        } else if c.download_url.is_none() {
+        if inspected && c.download_url.is_none() {
             c.processability = Processability::Unavailable;
-            crate::i18n::t("No playable video file found in this item.", "Nenhum arquivo de vídeo reproduzível neste item.").into()
-        } else if licensed && !mirrored && !third_party {
-            c.processability = Processability::Processable;
-            tr!("License declared by the uploader ({}) — processing allowed under its terms (attribution / non-commercial). TikTake cannot verify the uploader owns the content.", "Licença declarada por quem enviou ({}) — processamento permitido nos termos dela (atribuição / não comercial). O TikTake não tem como verificar se quem enviou é dono do conteúdo.", lic.clone().unwrap_or_default())
-        } else if third_party {
-            crate::i18n::t("Title suggests label/third-party material (official video, audio, leak or album) uploaded by someone else — a declared license cannot be trusted. Not processed.", "O título sugere material de gravadora/terceiros (clipe oficial, áudio, vazamento ou álbum) enviado por outra pessoa — a licença declarada não é confiável. Não processado.").into()
-        } else if mirrored {
-            crate::i18n::t("Appears to be a mirror of third-party (YouTube) content — rights cannot be verified. Not processed.", "Parece ser cópia de conteúdo de terceiros (YouTube) — os direitos não podem ser verificados. Não processado.").into()
+            c.processability_reason = crate::i18n::t("No playable video file found in this item.", "Nenhum arquivo de vídeo reproduzível neste item.").into();
         } else {
-            crate::i18n::t("No license declared on this item — rights cannot be verified. Not processed unless you confirm you hold the rights.", "Nenhuma licença declarada neste item — os direitos não podem ser verificados. Não é processado a menos que você confirme ter os direitos.").into()
-        };
+            c.processability_reason = if inspected {
+                crate::i18n::t("Public file offered for download by the Internet Archive.", "Arquivo público disponibilizado para download pelo Internet Archive.").into()
+            } else {
+                crate::i18n::t("File list is fetched when the item is validated.", "A lista de arquivos é consultada na validação do item.").into()
+            };
+        }
+        c.rights_note = rights_note(licensed, lic.as_deref(), mirrored, third_party);
         out.push(c);
     }
     Ok(out)
+}
+
+/// Rights information for an item. Purely informational.
+fn rights_note(licensed: bool, lic: Option<&str>, mirrored: bool, third_party: bool) -> Option<String> {
+    let mut notes: Vec<String> = Vec::new();
+    if licensed {
+        notes.push(tr!("License declared by the uploader: {}. TikTake cannot verify the uploader owns the content.", "Licença declarada por quem enviou: {}. O TikTake não tem como verificar se quem enviou é dono do conteúdo.", lic.unwrap_or_default()));
+    } else {
+        notes.push(crate::i18n::t("No license declared on this item.", "Nenhuma licença declarada neste item.").into());
+    }
+    if third_party {
+        notes.push(crate::i18n::t("The title suggests label material (official video, audio, leak, album) uploaded by someone else.", "O título sugere material de gravadora (clipe oficial, áudio, vazamento, álbum) enviado por outra pessoa.").into());
+    }
+    if mirrored {
+        notes.push(crate::i18n::t("Looks like a copy of a YouTube video.", "Parece ser uma cópia de um vídeo do YouTube.").into());
+    }
+    Some(notes.join(" "))
+}
+
+/// Fetch the item's file list (when discovery skipped it) and pick the best video file.
+pub fn inspect(c: &mut SourceCandidate) -> Result<()> {
+    let id = c.id.trim_start_matches("ia:").to_string();
+    let meta = get_json_with_retry(&format!("https://archive.org/metadata/{id}"), &[])?;
+    pick_file(&id, &meta, c);
+    Ok(())
 }
 
 /// Titles that almost always mean copyrighted label material re-uploaded by a third party.
@@ -121,7 +144,7 @@ pub fn looks_third_party(title: &str) -> bool {
         .any(|k| t.contains(k))
 }
 
-fn pick_file(id: &str, meta: &Value, c: &mut SourceCandidate) {
+pub(crate) fn pick_file(id: &str, meta: &Value, c: &mut SourceCandidate) {
     let files = meta["files"].as_array().cloned().unwrap_or_default();
     let mut best: Option<(f64, &Value)> = None;
     for f in &files {

@@ -240,6 +240,46 @@ fn rerender_highlight(app: AppHandle, state: State<AppState>, id: String, mode: 
     }))
 }
 
+/// Change a take's start / end. `as_new` keeps the original and adds the edited take next to it.
+#[tauri::command]
+fn edit_highlight(app: AppHandle, state: State<AppState>, id: String, start: f64, end: f64, as_new: bool) -> Res<String> {
+    let h = state.db.highlight(&id).map_err(err)?.ok_or("highlight not found")?;
+    let db = state.db.clone();
+    let max_h = settings(&db).max_output_height;
+    Ok(spawn_job(&app, &state, "edit-take", move |_, cancel, progress| {
+        let target = if as_new { pipeline::TakeTarget::New } else { pipeline::TakeTarget::Replace };
+        let n = pipeline::render_take(&db, &h, start, end, Some(h.crop_mode).filter(|m| *m != CropMode::Native), max_h, target, cancel, |p| progress(p, "Rendering".into()))?;
+        Ok(serde_json::to_value(n)?)
+    }))
+}
+
+/// Cut a take by hand from a source of a run.
+#[tauri::command]
+fn create_take(app: AppHandle, state: State<AppState>, run_id: String, source_id: String, start: f64, end: f64, orientation: Orientation) -> Res<String> {
+    let src = state.db.source(&run_id, &source_id).map_err(err)?.ok_or("source not found")?;
+    let run = state.db.run(&run_id).map_err(err)?;
+    let db = state.db.clone();
+    let st = settings(&db);
+    let artist = run.map(|r| r.artist).unwrap_or_default();
+    Ok(spawn_job(&app, &state, "create-take", move |_, cancel, progress| {
+        let n = pipeline::manual_take(&db, &st.output_dir, &run_id, &artist, &src, orientation, start, end, st.max_output_height, cancel, |p| progress(p, "Rendering".into()))?;
+        Ok(serde_json::to_value(n)?)
+    }))
+}
+
+/// Copy a produced file to a place the user picked ("Save as…"). Never overwrites the source.
+#[tauri::command]
+fn copy_file(src: String, dest: String) -> Res<u64> {
+    let (s, d) = (Path::new(&src), Path::new(&dest));
+    if !s.is_file() {
+        return Err(tiktake_core::i18n::t("The file no longer exists.", "O arquivo não existe mais.").into());
+    }
+    if s.canonicalize().ok() == d.canonicalize().ok() {
+        return Ok(std::fs::metadata(s).map(|m| m.len()).unwrap_or(0));
+    }
+    std::fs::copy(s, d).map_err(err)
+}
+
 #[tauri::command]
 fn export_highlights(app: AppHandle, state: State<AppState>, ids: Vec<String>, dest_dir: String) -> Res<String> {
     let db = state.db.clone();
@@ -291,8 +331,8 @@ fn export_zip(app: AppHandle, state: State<AppState>, ids: Vec<String>, dest: St
 #[tauri::command]
 fn download_source(app: AppHandle, state: State<AppState>, run_id: String, source_id: String, dest_dir: String) -> Res<String> {
     let mut src = state.db.source(&run_id, &source_id).map_err(err)?.ok_or("source not found")?;
-    if src.processability != Processability::Processable || (src.download_url.is_none() && src.local_path.is_none()) {
-        return Err("This source does not authorize downloading. Use the original page instead.".into());
+    if src.download_url.is_none() && src.local_path.is_none() {
+        return Err(if src.processability == Processability::PreviewOnly { src.processability_reason.clone() } else { tiktake_core::i18n::t("This source does not offer a file to download.", "Esta fonte não oferece um arquivo para baixar.").into() });
     }
     let cache = state.data_dir.join("cache").join("sources");
     Ok(spawn_job(&app, &state, "download", move |_, cancel, progress| {
@@ -324,6 +364,18 @@ struct ConvertEvent {
     overall: f32,
     result: Option<convert::JobResult>,
     error: Option<String>,
+    /// "download" | "convert"
+    stage: Option<String>,
+}
+
+#[tauri::command]
+async fn check_media_url(url: String, video: bool) -> Res<tiktake_core::media_url::MediaUrl> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tiktake_core::media_url::resolve(&url, if video { tiktake_core::media_url::Want::Video } else { tiktake_core::media_url::Want::Audio })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -334,22 +386,24 @@ fn start_convert(app: AppHandle, state: State<AppState>, jobs: Vec<ConvertJob>) 
     let cancel = register(&state, &batch);
     let app2 = app.clone();
     let b = batch.clone();
+    let cache = state.data_dir.join("cache");
     std::thread::spawn(move || {
         let n = jobs.len().max(1) as f32;
-        let ev = |job: &str, status: &str, p: f32, overall: f32, result: Option<convert::JobResult>, error: Option<String>| {
-            let _ = app2.emit("convert://event", ConvertEvent { batch_id: b.clone(), job_id: job.into(), status: status.into(), progress: p, overall, result, error });
+        let ev_stage = |job: &str, status: &str, p: f32, overall: f32, result: Option<convert::JobResult>, error: Option<String>, stage: Option<&str>| {
+            let _ = app2.emit("convert://event", ConvertEvent { batch_id: b.clone(), job_id: job.into(), status: status.into(), progress: p, overall, result, error, stage: stage.map(String::from) });
         };
+        let ev = |job: &str, status: &str, p: f32, overall: f32, result: Option<convert::JobResult>, error: Option<String>| ev_stage(job, status, p, overall, result, error, None);
         for (i, job) in jobs.iter().enumerate() {
             if cancel.is_cancelled() {
                 ev(&job.id, "cancelled", 0.0, i as f32 / n, None, None);
                 continue;
             }
             ev(&job.id, "running", 0.0, i as f32 / n, None, None);
-            let mut last = std::time::Instant::now();
-            let r = convert::run_job(job, &cancel, |p| {
+            let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            let r = convert::run_job_any(job, &cache, &cancel, |p, stage| {
                 if last.elapsed().as_millis() >= 120 {
                     last = std::time::Instant::now();
-                    ev(&job.id, "running", p, (i as f32 + p) / n, None, None);
+                    ev_stage(&job.id, "running", p, (i as f32 + p) / n, None, None, Some(stage));
                 }
             });
             match r {
@@ -467,12 +521,16 @@ pub fn run() {
             get_run,
             list_highlights,
             delete_highlight,
+            edit_highlight,
+            create_take,
+            copy_file,
             rerender_highlight,
             export_highlights,
             export_zip,
             download_source,
             probe_media,
             start_convert,
+            check_media_url,
             list_tracks,
             scan_music,
             add_manual_track,

@@ -1,13 +1,15 @@
 //! User-provided media: explicit files, a footage folder, and direct URLs.
 
 use super::normalize;
-use crate::models::{DirectUrlInput, Platform, Processability, SourceCandidate};
+use crate::models::{DirectUrlInput, Platform, Processability, RightsStatus, SourceCandidate};
 use anyhow::Result;
 use std::path::Path;
 
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "wmv", "m4v", "mpg", "mpeg", "ts", "ogv", "flv"];
 
-/// Hosts whose media must never be fetched directly (no ripping).
+/// Streaming platforms that do not hand the media file to other apps (no official
+/// download for third parties). TikTake never scrapes or bypasses them; their links are
+/// preview / reference only, and you can attach your own copy of the file instead.
 const BLOCKED_HOSTS: &[&str] = &["youtube.com", "youtu.be", "tiktok.com", "instagram.com", "twitter.com", "x.com", "facebook.com", "twitch.tv", "vimeo.com", "spotify.com", "soundcloud.com", "netflix.com"];
 
 pub fn is_video_path(p: &Path) -> bool {
@@ -35,6 +37,8 @@ fn local_candidate(path: &Path, reason: &str) -> SourceCandidate {
         license_url: None,
         processability: Processability::Processable,
         processability_reason: reason.into(),
+        rights: RightsStatus::UserProvided,
+        rights_note: None,
         download_url: None,
         embed_url: None,
         width: None,
@@ -87,14 +91,13 @@ pub fn from_direct_urls(urls: &[DirectUrlInput]) -> Vec<SourceCandidate> {
         .map(|u| {
             let url = u.url.trim().to_string();
             let name = url.rsplit('/').next().unwrap_or("download").split('?').next().unwrap_or("download").to_string();
-            let (proc_, reason) = if is_blocked_platform(&url) {
-                (Processability::PreviewOnly, crate::i18n::t("Streaming-platform URL: TikTake does not download from platforms that forbid it. Use the original page.", "URL de plataforma de streaming: o TikTake não baixa de plataformas que proíbem isso. Use a página original.").to_string())
-            } else if !url.starts_with("https://") && !url.starts_with("http://") {
+            let host = host_of(&url).unwrap_or_default();
+            let (proc_, reason) = if !url.starts_with("https://") && !url.starts_with("http://") {
                 (Processability::Unavailable, crate::i18n::t("Not an http(s) URL.", "Não é uma URL http(s).").to_string())
-            } else if u.rights_confirmed {
-                (Processability::Processable, crate::i18n::t("Direct file URL — you confirmed you have the rights to process it.", "URL direta de arquivo — você confirmou ter os direitos para processá-lo.").to_string())
+            } else if is_blocked_platform(&url) {
+                (Processability::PreviewOnly, platform_reason(&host))
             } else {
-                (Processability::Unverified, crate::i18n::t("Direct file URL without rights confirmation — not processed.", "URL direta de arquivo sem confirmação de direitos — não processado.").to_string())
+                (Processability::Processable, crate::i18n::t("Direct file link — downloaded and processed locally.", "Link direto de arquivo — baixado e processado localmente.").to_string())
             };
             SourceCandidate {
                 id: format!("url:{url}"),
@@ -110,10 +113,12 @@ pub fn from_direct_urls(urls: &[DirectUrlInput]) -> Vec<SourceCandidate> {
                 query: String::new(),
                 artist_match: 1.0,
                 official: false,
-                license: if u.rights_confirmed { Some(crate::i18n::t("Rights confirmed by user", "Direitos confirmados pelo usuário").into()) } else { None },
+                license: None,
                 license_url: None,
                 processability: proc_,
                 processability_reason: reason,
+                rights: RightsStatus::UserProvided,
+                rights_note: None,
                 download_url: if proc_ == Processability::Processable { Some(url) } else { None },
                 embed_url: None,
                 width: None,
@@ -129,6 +134,14 @@ pub fn from_direct_urls(urls: &[DirectUrlInput]) -> Vec<SourceCandidate> {
         .collect()
 }
 
+/// Specific explanation for links to platforms that do not provide the file.
+pub fn platform_reason(host: &str) -> String {
+    tr!(
+        "{host} does not provide the media file to other apps, and TikTake does not bypass platform protections. Use the original page, or add your own copy of the file (Your files) to process it.",
+        "{host} não disponibiliza o arquivo de mídia para outros apps, e o TikTake não contorna proteções de plataformas. Use a página original ou adicione sua própria cópia do arquivo (Seus arquivos) para processá-la."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +154,10 @@ mod tests {
         let c = from_direct_urls(&[DirectUrlInput { url: "https://youtu.be/abc".into(), rights_confirmed: true }]);
         assert_eq!(c[0].processability, Processability::PreviewOnly);
         assert!(c[0].download_url.is_none());
+        // A direct file link no longer needs a rights confirmation to be processed.
+        let c = from_direct_urls(&[DirectUrlInput { url: "https://cdn.example.com/a.mp4".into(), rights_confirmed: false }]);
+        assert_eq!(c[0].processability, Processability::Processable);
+        assert_eq!(c[0].rights, RightsStatus::UserProvided);
+        assert_eq!(c[0].download_url.as_deref(), Some("https://cdn.example.com/a.mp4"));
     }
 }

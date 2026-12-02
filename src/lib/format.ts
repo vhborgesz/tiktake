@@ -5,6 +5,20 @@ export const ts = (t: number) => {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 };
 
+/** 1:02.5 with tenths — for editing in/out points. */
+export const tsPrecise = (t: number) => {
+  const v = Math.max(0, t);
+  const m = Math.floor(v / 60), r = v - m * 60;
+  return `${m}:${r.toFixed(1).padStart(4, "0")}`;
+};
+
+/** Parse "1:02.5", "62.5", "1:02:03" → seconds (null when invalid). */
+export const parseTs = (s: string): number | null => {
+  const parts = s.trim().replace(",", ".").split(":");
+  if (!parts.length || parts.length > 3 || parts.some((p) => p === "" || isNaN(Number(p)))) return null;
+  return parts.reduce((acc, p) => acc * 60 + Number(p), 0);
+};
+
 export const bytes = (n: number | null | undefined) => {
   if (!n && n !== 0) return "—";
   const u = ["B", "KB", "MB", "GB"];

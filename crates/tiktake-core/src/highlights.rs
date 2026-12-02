@@ -185,7 +185,7 @@ pub fn evaluate(a: &VideoAnalysis, start: f64, end: f64, style: VisualStyle) -> 
     (m, reject, sig)
 }
 
-fn tags_for(m: &WindowMetrics) -> Vec<String> {
+pub fn tags_for(m: &WindowMetrics) -> Vec<String> {
     let mut t = Vec::new();
     if m.presence > 0.45 {
         t.push("close-up".into());

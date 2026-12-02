@@ -39,12 +39,34 @@ pub fn validate(c: &mut SourceCandidate, min_duration: f64) {
             }
         }
         Platform::Youtube => {
-            c.validation = Some(crate::i18n::t("Exists (YouTube API). Preview only.", "Existe (API do YouTube). Só preview.").into());
+            // With your own copy attached, validate the file like any local file.
+            if let Some(p) = c.local_path.clone().map(PathBuf::from) {
+                if !p.is_file() {
+                    c.processability = Processability::Unavailable;
+                    c.validation = Some(crate::i18n::t("Attached file not found", "Arquivo anexado não encontrado").into());
+                    return;
+                }
+                match ffmpeg::probe(&p) {
+                    Ok(info) => apply_probe(c, &info, min_duration),
+                    Err(e) => {
+                        c.processability = Processability::Unavailable;
+                        c.validation = Some(tr!("Attached file is unreadable or unsupported: {e}", "Arquivo anexado ilegível ou não suportado: {e}"));
+                    }
+                }
+            } else if c.validation.is_none() {
+                c.validation = Some(crate::i18n::t("Video exists on YouTube. Preview only until you attach your own copy of the file.", "O vídeo existe no YouTube. Só preview até você anexar sua cópia do arquivo.").into());
+            }
         }
         _ => {
             if c.processability != Processability::Processable {
-                c.validation = Some(crate::i18n::t("Not validated: not authorized for processing.", "Não validado: sem autorização para processamento.").into());
-                return;
+                return; // preview-only platform link or already unavailable: nothing to check
+            }
+            if c.platform == Platform::InternetArchive && c.download_url.is_none() {
+                if let Err(e) = crate::discovery::archive::inspect(c) {
+                    c.processability = Processability::Unavailable;
+                    c.validation = Some(tr!("Could not read the item's file list: {e}", "Não foi possível ler a lista de arquivos do item: {e}"));
+                    return;
+                }
             }
             let Some(url) = c.download_url.clone() else {
                 c.processability = Processability::Unavailable;
@@ -87,11 +109,11 @@ pub fn validate(c: &mut SourceCandidate, min_duration: f64) {
                             return;
                         }
                     }
-                    c.validation = Some(format!("Reachable{}", len.map(|l| format!(", {:.1} MB", l as f64 / 1e6)).unwrap_or_default()));
+                    c.validation = Some(format!("{}{}", crate::i18n::t("Reachable", "Acessível"), len.map(|l| format!(", {:.1} MB", l as f64 / 1e6)).unwrap_or_default()));
                 }
                 Err(e) => {
                     c.processability = Processability::Unavailable;
-                    c.validation = Some(format!("Unreachable: {e}"));
+                    c.validation = Some(tr!("Unreachable: {e}", "Inacessível: {e}"));
                 }
             }
         }
@@ -124,7 +146,7 @@ fn apply_probe(c: &mut SourceCandidate, info: &MediaInfo, min_duration: f64) {
     }
 }
 
-fn head(url: &str) -> Result<(u16, Option<String>, Option<u64>)> {
+pub(crate) fn head(url: &str) -> Result<(u16, Option<String>, Option<u64>)> {
     let client = http();
     let r = client.head(url).send();
     let resp = match r {
@@ -143,10 +165,11 @@ fn head(url: &str) -> Result<(u16, Option<String>, Option<u64>)> {
     Ok((status, ct, len))
 }
 
-/// Make the candidate's media available locally. Only `Processable` sources are collected.
+/// Make the candidate's media available locally. This is a technical check only:
+/// the source must offer a file (local path or download URL).
 pub fn collect(c: &mut SourceCandidate, cache_dir: &Path, cancel: &Cancel, mut progress: impl FnMut(f32)) -> Result<PathBuf> {
-    if c.processability != Processability::Processable {
-        bail!(crate::i18n::t("source is not authorized for processing", "a fonte não está autorizada para processamento"));
+    if c.processability == Processability::PreviewOnly {
+        bail!("{}", c.processability_reason.clone());
     }
     if let Some(p) = c.local_path.clone() {
         if Path::new(&p).is_file() {
@@ -154,7 +177,7 @@ pub fn collect(c: &mut SourceCandidate, cache_dir: &Path, cancel: &Cancel, mut p
             return Ok(PathBuf::from(p));
         }
     }
-    let url = c.download_url.clone().context(crate::i18n::t("no download URL", "sem URL de download"))?;
+    let url = c.download_url.clone().context(crate::i18n::t("the source does not offer a file to download", "a fonte não oferece um arquivo para baixar"))?;
     let ext = url.split('?').next().and_then(|u| u.rsplit('.').next()).filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("mp4").to_lowercase();
     std::fs::create_dir_all(cache_dir)?;
     let dest = cache_dir.join(format!("{}.{}", stable_hash(&url), ext));
@@ -221,16 +244,23 @@ pub fn priority_queue(cands: &[SourceCandidate], max: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..cands.len()).filter(|&i| cands[i].processability == Processability::Processable).collect();
     let q = |c: &SourceCandidate| {
         let res = c.height.map(|h| (h.min(1080) as f32) / 1080.0).unwrap_or(0.5);
-        let user = matches!(c.platform, Platform::LocalFile | Platform::DirectUrl) as u8 as f32;
+        let user = (matches!(c.platform, Platform::LocalFile | Platform::DirectUrl) || c.local_path.is_some()) as u8 as f32;
         0.4 * res + 0.3 * c.artist_match + 0.2 * user + 0.1 * c.relevance
     };
-    idx.sort_by(|&a, &b| q(&cands[b]).partial_cmp(&q(&cands[a])).unwrap_or(std::cmp::Ordering::Equal));
+    // Sources clearly about the artist (or provided by you) come before loosely related ones.
+    let strong = |c: &SourceCandidate| c.artist_match >= 0.8 || c.local_path.is_some() || matches!(c.platform, Platform::LocalFile | Platform::DirectUrl);
+    idx.sort_by(|&a, &b| {
+        strong(&cands[b]).cmp(&strong(&cands[a])).then(q(&cands[b]).partial_cmp(&q(&cands[a])).unwrap_or(std::cmp::Ordering::Equal))
+    });
     // Diversity: penalise repeating a category before every category got one slot.
     let mut out = Vec::new();
     let mut used_cats: Vec<String> = Vec::new();
     let mut rest = Vec::new();
+    let mut weak = Vec::new();
     for i in idx {
-        if !used_cats.contains(&cands[i].category) || matches!(cands[i].platform, Platform::LocalFile | Platform::DirectUrl) {
+        if !strong(&cands[i]) {
+            weak.push(i);
+        } else if !used_cats.contains(&cands[i].category) || matches!(cands[i].platform, Platform::LocalFile | Platform::DirectUrl) {
             used_cats.push(cands[i].category.clone());
             out.push(i);
         } else {
@@ -238,6 +268,7 @@ pub fn priority_queue(cands: &[SourceCandidate], max: usize) -> Vec<usize> {
         }
     }
     out.extend(rest);
+    out.extend(weak);
     out.truncate(max);
     out
 }

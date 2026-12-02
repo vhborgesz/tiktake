@@ -13,7 +13,12 @@ Nenhuma integração é obrigatória. Sem chaves, o TikTake usa Wikimedia Common
 
 ## YouTube Data API v3 (gratuita, com cota)
 
-Usada para **buscar e mostrar metadados**. Os vídeos do YouTube são sempre *preview only*: player oficial (youtube-nocookie), botão para abrir na fonte e timestamps sugeridos a partir dos capítulos da descrição. O TikTake não baixa vídeos do YouTube.
+Usada para **buscar e mostrar metadados**. O YouTube não oferece, pela API oficial, acesso ao arquivo de vídeo para apps de terceiros, e o TikTake não contorna isso (sem yt-dlp, sem ripping). Por isso:
+
+* Resultados de busca e links colados aparecem como **só preview**: player oficial (youtube-nocookie), abrir na fonte e timestamps sugeridos a partir dos capítulos da descrição.
+* Um **link do YouTube pode ser fonte de projeto**: cole o link em *Gerar → Links* (ou use *Link do YouTube* na tela inicial) e clique em **Anexar arquivo** para indicar a sua cópia do vídeo, por exemplo o download do seu próprio vídeo no YouTube Studio (*Conteúdo → ⋮ → Baixar*). O link fica registrado como origem; a análise, os takes e a exportação usam o arquivo anexado.
+* Sem chave, o título e o canal vêm do endpoint público **oEmbed** (`youtube.com/oembed`, sem cota). Vídeo privado/inexistente e incorporação desativada geram mensagens específicas. Se o YouTube não responder, o link entra sem título e com um aviso.
+* No conversor, links do YouTube recebem uma mensagem explicando isso e a alternativa de converter um arquivo local.
 
 1. Acesse <https://console.cloud.google.com/> e crie um projeto (ou use um existente).
 2. *APIs & Services → Library* → **YouTube Data API v3** → *Enable*.
@@ -29,16 +34,15 @@ A mesma chave habilita, em *Configurações → Tendências musicais*, o chart *
 
 ## Wikimedia Commons (sem chave)
 
-API pública `commons.wikimedia.org/w/api.php`. Só arquivos de vídeo com licença livre (CC BY, CC BY-SA, CC0, domínio público…) são marcados como *processable*. O app envia um User-Agent descritivo, como a Wikimedia exige, e respeita `retry-after` em respostas 429.
+API pública `commons.wikimedia.org/w/api.php`. Todo arquivo de vídeo público do Commons é *processável*. A licença (CC BY, CC BY-SA, CC0, domínio público…) aparece como informação de direitos no card, com o crédito exigido; licença ausente aparece como "Licença não informada", sem bloquear. O app envia um User-Agent descritivo, como a Wikimedia exige, e respeita `retry-after` em respostas 429. O conversor aceita links `commons.wikimedia.org/wiki/File:…` e `upload.wikimedia.org/…`.
 
 ## Internet Archive (sem chave)
 
-APIs `advancedsearch.php` e `metadata/<id>`. Um item só é marcado como *processable* quando:
+APIs `advancedsearch.php` e `metadata/<id>`. Todo item com arquivo de vídeo público é *processável*; itens de acesso restrito (empréstimo/controlado) ou sem arquivo de vídeo ficam *indisponíveis*, com o motivo. A licença é a **declarada por quem enviou** e aparece como informação; sinais de material de terceiros (espelhos de YouTube, "official video", "full album"…) viram uma **nota** no card, não um bloqueio. O conversor aceita links `archive.org/details/<id>` (escolhe o arquivo de áudio ou vídeo do item) e `archive.org/download/…`.
 
-* declara `licenseurl` Creative Commons ou domínio público, **e**
-* não tem sinais de ser material de terceiros reenviado (espelhos de YouTube, "official video", "full album", "leak" etc.).
+## Links diretos de arquivo (sem chave)
 
-Mesmo assim, a licença é a **declarada por quem enviou**, e o TikTake não tem como verificá-la (isso aparece no card da fonte). Itens sem licença ficam como *unverified*: só preview e link.
+Qualquer `https://…` que responda com um arquivo de áudio/vídeo (`Content-Type` de mídia, ou `octet-stream` com extensão de mídia) é baixado e processado, sem caixa de confirmação de direitos; o aviso de responsabilidade fica visível na tela. Páginas HTML, 401/403 (login ou permissão), 404 e arquivos acima do limite recebem mensagens específicas. Links de TikTok, Instagram, Facebook, X, Vimeo, Twitch, Spotify etc. não são baixados: a mensagem explica e sugere anexar a sua cópia.
 
 ## Anthropic Claude (opcional, **pago**)
 

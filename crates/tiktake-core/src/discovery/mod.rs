@@ -8,7 +8,7 @@ pub mod queries;
 pub mod youtube;
 
 use crate::ffmpeg::Cancel;
-use crate::models::{DirectUrlInput, Platform, Processability, SourceCandidate};
+use crate::models::{DirectUrlInput, Platform, Processability, SourceCandidate, YoutubeSourceInput};
 use anyhow::Result;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -152,6 +152,8 @@ pub fn discover(
     categories: &[String],
     direct_urls: &[DirectUrlInput],
     local_files: &[String],
+    youtube_sources: &[YoutubeSourceInput],
+    only_provided: bool,
     cfg: &DiscoveryConfig,
     cancel: &Cancel,
     mut progress: impl FnMut(f32, String),
@@ -165,7 +167,7 @@ pub fn discover(
     // 1. user-provided local files & footage folder
     progress(0.0, crate::i18n::t("Scanning local footage", "Procurando footage local").into());
     all.extend(local::from_files(artist, local_files));
-    if let Some(dir) = cfg.footage_dir.as_deref().filter(|d| !d.is_empty()) {
+    if let Some(dir) = cfg.footage_dir.as_deref().filter(|d| !d.is_empty() && !artist.trim().is_empty() && !only_provided) {
         match local::scan_folder(artist, dir) {
             Ok(v) => {
                 if !v.is_empty() {
@@ -176,8 +178,30 @@ pub fn discover(
             Err(e) => errors.push(tr!("Footage folder: {e}", "Pasta de footage: {e}")),
         }
     }
-    all.extend(local::from_direct_urls(direct_urls));
+    // YouTube links pasted in the direct-URL field are treated as YouTube sources.
+    let (yt_urls, other_urls): (Vec<DirectUrlInput>, Vec<DirectUrlInput>) = direct_urls.iter().cloned().partition(|u| youtube::is_youtube_url(&u.url));
+    all.extend(local::from_direct_urls(&other_urls));
+    let mut links: Vec<YoutubeSourceInput> = youtube_sources.to_vec();
+    links.extend(yt_urls.into_iter().map(|u| YoutubeSourceInput { url: u.url, file: None }));
+    let key = cfg.youtube_api_key.as_deref().filter(|k| !k.trim().is_empty());
+    for l in links.iter().filter(|l| !l.url.trim().is_empty()) {
+        cancel.check()?;
+        match youtube::from_link(&l.url, key) {
+            Ok(mut c) => {
+                if let Some(f) = l.file.as_deref().filter(|f| !f.is_empty()) {
+                    youtube::attach_file(&mut c, f);
+                }
+                all.push(c);
+            }
+            Err(e) => errors.push(tr!("YouTube link {}: {e}", "Link do YouTube {}: {e}", l.url)),
+        }
+    }
     cancel.check()?;
+    if artist.trim().is_empty() || only_provided {
+        progress(1.0, tr!("{} source(s) provided by you", "{} fonte(s) fornecida(s) por você", all.len()));
+        let ranked = rank(artist, all);
+        return Ok(DiscoveryReport { candidates: ranked, notes, errors });
+    }
 
     // 2. YouTube (preview-only)
     progress(1.0 / steps, crate::i18n::t("Searching YouTube", "Buscando no YouTube").into());
@@ -195,7 +219,7 @@ pub fn discover(
                     Err(e) => errors.push(format!("YouTube: {e}")),
                 }
             }
-            None => notes.push(crate::i18n::t("YouTube skipped: no YouTube Data API key configured (Settings → Integrations).", "YouTube ignorado: nenhuma chave da YouTube Data API configurada (Configurações → Chaves de API).").into()),
+            None => notes.push(crate::i18n::t("YouTube skipped: no YouTube Data API key configured (Settings → API keys).", "YouTube ignorado: nenhuma chave da YouTube Data API configurada (Configurações → Chaves de API).").into()),
         }
     }
     cancel.check()?;
@@ -238,7 +262,7 @@ pub fn rank(_artist: &str, items: Vec<SourceCandidate>) -> Vec<SourceCandidate> 
     let mut seen_titles: Vec<String> = Vec::new();
     let mut out = Vec::new();
     for mut c in items {
-        let user_given = matches!(c.platform, Platform::LocalFile | Platform::DirectUrl);
+        let user_given = matches!(c.platform, Platform::LocalFile | Platform::DirectUrl) || c.category == "user footage";
         if !user_given && c.artist_match < 0.6 {
             continue; // not clearly about this artist
         }

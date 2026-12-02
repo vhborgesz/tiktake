@@ -1,12 +1,15 @@
 //! Headless CLI over the TikTake core — used for automated tests and scripting.
 //!
 //!   tiktake-cli discover <artist>
-//!   tiktake-cli generate --artist NAME [--local FILE]... [--out DIR] [--count N] [--min S] [--max S]
+//!   tiktake-cli generate [--artist NAME] [--local FILE]... [--youtube URL[::FILE]]... [--url URL]... [--only-provided] [--out DIR] [--count N] [--min S] [--max S]
 //!                        [--orientation vertical|square|horizontal] [--style auto|energetic|cinematic|dark|closeups] [--audio original|mute|mix]
 //!                        [--music-dir DIR] [--no-remote] [--cancel-after SECS] [--db FILE]
+//!   tiktake-cli takes --db FILE
+//!   tiktake-cli edit-take --db FILE --id ID --start S --end S [--new]
 //!   tiktake-cli analyze <video>
 //!   tiktake-cli music <file-or-dir>
-//!   tiktake-cli convert <input> mp4|mp3 <outdir> [--height N] [--bitrate N] [--cancel-after SECS]
+//!   tiktake-cli convert <input|URL> mp4|mp3|audio-mp4 <outdir> [--height N] [--width N] [--bitrate N]
+//!                       [--image FILE] [--waveform] [--quality high|balanced|small] [--cancel-after SECS]
 
 use std::path::PathBuf;
 use tiktake_core::{analysis, convert, db::Db, discovery, ffmpeg::Cancel, highlights, models::*, music, pipeline, settings::AppSettings};
@@ -35,10 +38,27 @@ fn main() -> anyhow::Result<()> {
     tiktake_core::i18n::set_lang(&std::env::var("TIKTAKE_LANG").unwrap_or_else(|_| "en".into()));
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
+        Some("takes") => {
+            // tiktake-cli takes --db FILE  → list takes
+            let db = Db::open(&PathBuf::from(arg(&args, "--db").expect("--db")))?;
+            for h in db.highlights(None)? {
+                println!("{} #{} {}–{} {}x{} score={} {}", h.id, h.index, tiktake_core::ffmpeg::fmt_ts(h.start), tiktake_core::ffmpeg::fmt_ts(h.end), h.width, h.height, h.viral_score, h.file_path);
+            }
+        }
+        Some("edit-take") => {
+            // tiktake-cli edit-take --db FILE --id ID --start S --end S [--new]
+            let db = Db::open(&PathBuf::from(arg(&args, "--db").expect("--db")))?;
+            let h = db.highlight(&arg(&args, "--id").expect("--id"))?.expect("take not found");
+            let (a, b): (f64, f64) = (arg(&args, "--start").unwrap().parse()?, arg(&args, "--end").unwrap().parse()?);
+            let target = if args.iter().any(|x| x == "--new") { pipeline::TakeTarget::New } else { pipeline::TakeTarget::Replace };
+            let t = std::time::Instant::now();
+            let n = pipeline::render_take(&db, &h, a, b, None, 1920, target, &Cancel::new(), |_| {})?;
+            println!("TAKE {} #{} {}–{} ({:.2}s) {}x{} {:?} score={} took={:.1}s | {} | {}", n.id, n.index, tiktake_core::ffmpeg::fmt_ts(n.start), tiktake_core::ffmpeg::fmt_ts(n.end), n.duration, n.width, n.height, n.crop_mode, n.viral_score, t.elapsed().as_secs_f32(), n.justification, n.file_path);
+        }
         Some("discover") => {
             let artist = args.get(1).cloned().unwrap_or_default();
             let cfg = discovery::DiscoveryConfig { youtube_api_key: std::env::var("YOUTUBE_API_KEY").ok(), ..Default::default() };
-            let r = discovery::discover(&artist, &[], &[], &[], &cfg, &Cancel::new(), |p, m| eprintln!("[{:>3.0}%] {m}", p * 100.0))?;
+            let r = discovery::discover(&artist, &[], &[], &[], &[], false, &cfg, &Cancel::new(), |p, m| eprintln!("[{:>3.0}%] {m}", p * 100.0))?;
             for n in &r.notes {
                 println!("NOTE  {n}");
             }
@@ -103,24 +123,36 @@ fn main() -> anyhow::Result<()> {
             let input = args.get(1).expect("input").clone();
             let kind = match args.get(2).map(|s| s.as_str()) {
                 Some("mp3") => convert::ConvertKind::Mp3,
+                Some("audio-mp4") => convert::ConvertKind::AudioToMp4,
                 _ => convert::ConvertKind::Mp4,
             };
+            let is_url = input.contains("://") || input.starts_with("www.");
             let job = convert::ConvertJob {
                 id: "cli".into(),
-                input,
+                input: if is_url { String::new() } else { input.clone() },
+                input_url: is_url.then(|| input.clone()),
                 kind,
                 output_dir: args.get(3).cloned().unwrap_or(".".into()),
                 height: arg(&args, "--height").and_then(|s| s.parse().ok()),
+                width: arg(&args, "--width").and_then(|s| s.parse().ok()),
+                image: arg(&args, "--image"),
+                waveform: args.iter().any(|a| a == "--waveform"),
+                quality: match arg(&args, "--quality").as_deref() {
+                    Some("high") => convert::Quality::High,
+                    Some("small") => convert::Quality::Small,
+                    _ => convert::Quality::Balanced,
+                },
                 bitrate: arg(&args, "--bitrate").and_then(|s| s.parse().ok()).unwrap_or(320),
                 ..Default::default()
             };
             let cancel = cancel_after(&args);
-            let mut last = -1;
-            let r = convert::run_job(&job, &cancel, |p| {
+            let mut last = (-1, String::new());
+            let cache = std::env::temp_dir().join("tiktake-cli");
+            let r = convert::run_job_any(&job, &cache, &cancel, |p, stage| {
                 let pc = (p * 10.0) as i32;
-                if pc != last {
-                    last = pc;
-                    eprintln!("[convert] {:.0}%", p * 100.0);
+                if pc != last.0 || stage != last.1 {
+                    last = (pc, stage.to_string());
+                    eprintln!("[{stage}] {:.0}%", p * 100.0);
                 }
             });
             match r {
@@ -155,6 +187,13 @@ fn main() -> anyhow::Result<()> {
             }
             let mut opts = settings.default_options(&artist);
             opts.local_files = args_all(&args, "--local");
+            // --youtube URL or --youtube URL::FILE (your own copy of the video)
+            opts.youtube_sources = args_all(&args, "--youtube").into_iter().map(|v| match v.split_once("::") {
+                Some((u, f)) => YoutubeSourceInput { url: u.into(), file: Some(f.into()) },
+                None => YoutubeSourceInput { url: v, file: None },
+            }).collect();
+            opts.direct_urls = args_all(&args, "--url").into_iter().map(|u| DirectUrlInput { url: u, rights_confirmed: false }).collect();
+            opts.only_provided = args.iter().any(|a| a == "--only-provided");
             if let Some(n) = arg(&args, "--count").and_then(|s| s.parse().ok()) {
                 opts.count = n;
             }

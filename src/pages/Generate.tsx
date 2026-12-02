@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowRight, FolderPlus, Link2, Search, SlidersHorizontal, Square, Trash2, Film, Sparkles } from "lucide-react";
-import { api, type AudioMode, type DirectUrlInput, type GenerateOptions, type Orientation, type Processability, type VisualStyle } from "../lib/api";
+import { ArrowRight, FolderPlus, Link2, Search, SlidersHorizontal, Square, Trash2, Film, Sparkles, MonitorPlay, Paperclip, Info } from "lucide-react";
+import { api, isHttpUrl, youtubeId, type AudioMode, type DirectUrlInput, type GenerateOptions, type Orientation, type Processability, type VisualStyle, type YoutubeSourceInput } from "../lib/api";
 import { basename } from "../lib/format";
 import { useStore } from "../lib/store";
 import { StageList } from "../components/Pipeline";
@@ -17,11 +17,11 @@ export default function Generate() {
   const { settings, info, keys, run, startRun, toast, setPage, setResultsRunId } = useStore();
   const [artist, setArtist] = useState("");
   const [showOpts, setShowOpts] = useState(false);
-  const [opts, setOpts] = useState<Omit<GenerateOptions, "artist" | "localFiles" | "directUrls"> | null>(null);
+  const [opts, setOpts] = useState<Omit<GenerateOptions, "artist" | "localFiles" | "directUrls" | "youtubeSources" | "onlyProvided"> | null>(null);
   const [files, setFiles] = useState<string[]>([]);
   const [urls, setUrls] = useState<DirectUrlInput[]>([]);
   const [urlDraft, setUrlDraft] = useState("");
-  const [urlRights, setUrlRights] = useState(false);
+  const [ytLinks, setYtLinks] = useState<YoutubeSourceInput[]>([]);
   const [filter, setFilter] = useState<"all" | Processability>("all");
 
   useEffect(() => {
@@ -38,11 +38,12 @@ export default function Generate() {
 
   const go = async (name?: string) => {
     const a = (name ?? artist).trim();
-    if (!a && files.length === 0) return toast(t("Type an artist name first."));
+    const own = files.length + urls.length + ytLinks.length;
+    if (!a && own === 0) return toast(t("Type an artist name, or add your own files or links in the options."));
     if (!opts) return;
     if (name) setArtist(name);
     try {
-      const id = await api.startGenerate({ ...opts, artist: a, localFiles: files, directUrls: urls });
+      const id = await api.startGenerate({ ...opts, artist: a, localFiles: files, directUrls: urls, youtubeSources: ytLinks, onlyProvided: false });
       startRun(id, a);
       setShowOpts(false);
     } catch (e) {
@@ -53,6 +54,26 @@ export default function Generate() {
   const addFiles = async () => {
     const r = await open({ multiple: true, title: t("Add your footage"), filters: [{ name: t("Video"), extensions: VIDEO_EXT }] });
     if (r) setFiles((f) => Array.from(new Set([...f, ...(Array.isArray(r) ? r : [r])])));
+  };
+
+  const addLink = () => {
+    const u = urlDraft.trim();
+    if (!u) return;
+    if (youtubeId(u)) {
+      if (!ytLinks.some((l) => youtubeId(l.url) === youtubeId(u))) setYtLinks([...ytLinks, { url: u, file: null }]);
+    } else if (/youtube\.com|youtu\.be/i.test(u)) {
+      return toast(t("This YouTube link does not point to a video (expected youtube.com/watch?v=…, youtu.be/… or /shorts/…)."), "error");
+    } else if (isHttpUrl(u)) {
+      if (!urls.some((x) => x.url === u)) setUrls([...urls, { url: u }]);
+    } else {
+      return toast(t("Invalid link. Paste a full address starting with https://"), "error");
+    }
+    setUrlDraft("");
+  };
+
+  const attachTo = async (url: string) => {
+    const r = await open({ multiple: false, title: t("Your copy of this video"), filters: [{ name: t("Video"), extensions: VIDEO_EXT }] });
+    if (r) setYtLinks((l) => l.map((x) => (x.url === url ? { ...x, file: r as string } : x)));
   };
 
   const counts = useMemo(() => {
@@ -138,24 +159,39 @@ export default function Generate() {
           </div>
         </div>
         <div>
-          <span className="label">{t("Direct file URL")}</span>
+          <span className="label">{t("Links")}</span>
           <div className="mt-2 flex flex-col gap-1.5">
+            {ytLinks.map((l) => (
+              <div key={l.url} className="rounded-lg border border-line bg-base px-2.5 py-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-2 text-soft"><MonitorPlay size={12} className="shrink-0 text-accent" /><span className="truncate" title={l.url}>{l.url}</span></span>
+                  <button onClick={() => setYtLinks(ytLinks.filter((x) => x.url !== l.url))} className="text-faint hover:text-accent"><Trash2 size={12} /></button>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="truncate text-muted" title={l.file ?? undefined}>{l.file ? t("File: {name}", { name: basename(l.file) }) : t("Preview + timestamps. Attach your copy to process it.")}</span>
+                  <button onClick={() => (l.file ? setYtLinks(ytLinks.map((x) => (x.url === l.url ? { ...x, file: null } : x))) : attachTo(l.url))} className="flex shrink-0 items-center gap-1 text-soft hover:text-ink">
+                    <Paperclip size={11} /> {l.file ? t("Remove file") : t("Attach file")}
+                  </button>
+                </div>
+              </div>
+            ))}
             {urls.map((u) => (
               <div key={u.url} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-base px-2.5 py-1.5 text-xs">
-                <span className="truncate text-soft" title={u.url}>{u.url}</span>
+                <span className="flex min-w-0 items-center gap-2 text-soft"><Link2 size={12} className="shrink-0 text-faint" /><span className="truncate" title={u.url}>{u.url}</span></span>
                 <button onClick={() => setUrls(urls.filter((x) => x.url !== u.url))} className="text-faint hover:text-accent"><Trash2 size={12} /></button>
               </div>
             ))}
-            <div className="flex gap-1.5">
-              <input value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} placeholder="https://…/video.mp4" className={`${inputCls} h-8 flex-1 text-xs`} />
-              <Button size="sm" icon={<Link2 size={12} />} disabled={!urlDraft.trim()} onClick={() => { setUrls([...urls, { url: urlDraft.trim(), rightsConfirmed: urlRights }]); setUrlDraft(""); setUrlRights(false); }}>{t("Add")}</Button>
-            </div>
-            <label className="flex items-start gap-2 text-[11px] leading-snug text-muted">
-              <input type="checkbox" checked={urlRights} onChange={(e) => setUrlRights(e.target.checked)} className="mt-0.5" />
-              {t("I own this file or have a license to download and edit it. Streaming-platform links are never downloaded.")}
-            </label>
+            <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); addLink(); }}>
+              <input value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)} placeholder={t("YouTube link or https://…/video.mp4")} className={`${inputCls} h-8 flex-1 text-xs`} />
+              <Button size="sm" icon={<Link2 size={12} />} disabled={!urlDraft.trim()} type="submit">{t("Add")}</Button>
+            </form>
+            <p className="text-[11px] leading-snug text-faint">{t("Direct file links are downloaded and processed. YouTube does not hand its files to other apps: the link gives preview, title and timestamps, and the take is generated from the copy you attach.")}</p>
           </div>
         </div>
+      </div>
+      <div className="mt-4 flex items-start gap-2 rounded-lg border border-line bg-base px-3 py-2 text-[11px] leading-snug text-muted">
+        <Info size={13} className="mt-px shrink-0 text-faint" />
+        {t("You are responsible for having the right to use the material you process (your own content, licensed or permitted use). TikTake shows the license information it finds, but it does not block editing when that information is missing.")}
       </div>
       <div className="mt-5 flex items-center justify-between border-t border-line pt-4 text-[11px] text-muted">
         <label className="flex items-center gap-2">
@@ -178,6 +214,13 @@ export default function Generate() {
             <p className="text-sm text-muted">{t("Find the artist. Let AI find the moments.")}</p>
           </div>
           {searchBar(false)}
+          {!showOpts && (
+            <div className="-mt-4 flex items-center gap-2 text-[11px] text-faint">
+              <span>{t("No artist? Process your own material:")}</span>
+              <button onClick={() => { setShowOpts(true); addFiles(); }} className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-soft hover:border-line-strong hover:text-ink"><FolderPlus size={11} /> {t("Video files")}</button>
+              <button onClick={() => setShowOpts(true)} className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-soft hover:border-line-strong hover:text-ink"><MonitorPlay size={11} /> {t("YouTube link")}</button>
+            </div>
+          )}
           <div className="flex flex-wrap justify-center gap-2">
             {EXAMPLES.map((e) => (
               <button key={e} onClick={() => setArtist(e)} className="rounded-full border border-line px-3.5 py-1.5 text-xs text-muted transition hover:border-line-strong hover:text-ink">{e}</button>
@@ -191,7 +234,7 @@ export default function Generate() {
               </span>
             )}
             <span>{opts ? `${t("{n} highlights", { n: opts.count })} · ${opts.minDuration}–${opts.maxDuration}s · MP4 H.264` : ""}</span>
-            <span>{files.length ? t("{n} file(s) of your own", { n: files.length }) : ""}</span>
+            <span>{files.length + ytLinks.length + urls.length ? t("{n} file(s)/link(s) of your own", { n: files.length + ytLinks.length + urls.length }) : ""}</span>
             {keys.youtube ? <span>{t("YouTube discovery on")}</span> : (
               <button onClick={() => setPage("settings")} className="text-warn/80 underline-offset-2 hover:text-warn hover:underline">{t("YouTube discovery off — add your API key in Settings")}</button>
             )}
@@ -245,7 +288,7 @@ export default function Generate() {
           <div className="mb-3 flex items-center justify-between gap-4">
             <span className="label">{t("Sources")}</span>
             <div className="flex gap-1">
-              {(["all", "processable", "previewOnly", "unverified", "unavailable"] as const).map((f) => (
+              {(["all", "processable", "previewOnly", ...(counts.unverified ? ["unverified" as const] : []), "unavailable"] as const).map((f) => (
                 <button key={f} onClick={() => setFilter(f)} className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${filter === f ? "bg-raised text-ink" : "text-muted hover:text-soft"}`}>
                   {t({ all: "All", processable: "Processable", previewOnly: "Preview only", unverified: "Unverified", unavailable: "Unavailable" }[f])} <span className="text-faint tabular">{counts[f] ?? 0}</span>
                 </button>
@@ -254,7 +297,7 @@ export default function Generate() {
           </div>
           {run.sources.length === 0 ? (
             <Empty icon={<Search size={28} />} title={run.running ? t("Searching sources…") : t("No sources")}>
-              {run.running ? t("Discovery results appear here after validation.") : t("Nothing was found. Add your own footage or a licensed direct URL in the options.")}
+              {run.running ? t("Discovery results appear here after validation.") : t("Nothing was found. Add your own video files or links in the options.")}
             </Empty>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
@@ -262,7 +305,7 @@ export default function Generate() {
             </div>
           )}
           <div className="mt-6 flex items-center gap-2 text-[11px] text-faint">
-            <Badge tone="muted">{t("Note")}</Badge> {t("Discovery does not grant rights. Only your own files and sources with a verified free license are downloaded and processed; YouTube results are preview-only.")}
+            <Badge tone="muted">{t("Note")}</Badge> {t("License information is shown when the source provides it; missing information does not block processing. You are responsible for how you use the material. YouTube results are preview-only unless you attach your own copy.")}
           </div>
         </section>
       </div>

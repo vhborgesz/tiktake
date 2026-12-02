@@ -1,11 +1,14 @@
-//! YouTube Data API v3 — metadata discovery only. Media is never downloaded:
-//! results are PREVIEW-ONLY (official embedded player) with suggested timestamps
-//! taken from chapter markers in the description, when the uploader provides them.
+//! YouTube — metadata via the official Data API v3 (or oEmbed without a key).
+//! YouTube offers no official way for third-party apps to obtain the video file, so
+//! a YouTube source is PREVIEW-ONLY (official embedded player, suggested timestamps
+//! from chapter markers) until you attach your own copy of the file — for example
+//! the download YouTube Studio offers for your own uploads. With a file attached the
+//! source is processed like any local file, keeping the YouTube link as its origin.
 
 use super::queries::PlannedQuery;
 use super::{artist_match, classify_title, http, is_official_channel};
 use crate::ffmpeg::Cancel;
-use crate::models::{Platform, Processability, SourceCandidate, SuggestedTimestamp};
+use crate::models::{Platform, Processability, RightsStatus, SourceCandidate, SuggestedTimestamp};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 
@@ -131,7 +134,9 @@ fn to_candidate(artist: &str, item: &Value, q: &PlannedQuery) -> SourceCandidate
         license,
         license_url: None,
         processability: Processability::PreviewOnly,
-        processability_reason: crate::i18n::t("YouTube does not permit downloading or external processing through its API. Preview with the official player and open on YouTube.", "O YouTube não permite download nem processamento externo pela API. Assista no player oficial e abra no YouTube.").into(),
+        processability_reason: preview_reason().into(),
+        rights: if item["status"]["license"].as_str() == Some("creativeCommon") { RightsStatus::Licensed } else { RightsStatus::Unknown },
+        rights_note: None,
         download_url: None,
         embed_url: Some(format!("https://www.youtube-nocookie.com/embed/{id}")),
         width: None,
@@ -143,6 +148,74 @@ fn to_candidate(artist: &str, item: &Value, q: &PlannedQuery) -> SourceCandidate
         local_path: None,
         validation: None,
     }
+}
+
+pub fn preview_reason() -> &'static str {
+    crate::i18n::t(
+        "YouTube does not offer the video file to other apps through its official API. Preview it here, use the suggested timestamps, or attach your own copy of the file (e.g. downloaded from YouTube Studio for your own videos) to process it.",
+        "O YouTube não disponibiliza o arquivo do vídeo para outros apps pela API oficial. Assista aqui, use os timestamps sugeridos ou anexe sua própria cópia do arquivo (por exemplo, baixada no YouTube Studio, para vídeos seus) para processá-lo.",
+    )
+}
+
+/// Extract the 11-character video id from any common YouTube URL form.
+pub fn video_id(url: &str) -> Option<String> {
+    let re = regex::Regex::new(r"(?i)^(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/|v/)|youtube-nocookie\.com/embed/|youtu\.be/)([A-Za-z0-9_-]{11})(?:[?&#/].*)?$").unwrap();
+    re.captures(url.trim()).map(|c| c[1].to_string())
+}
+
+pub fn is_youtube_url(url: &str) -> bool {
+    super::local::host_of(url).map(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com") || h.ends_with("youtube-nocookie.com")).unwrap_or(false)
+}
+
+/// Build a source from a YouTube link. Uses the Data API when a key is available
+/// (title, channel, duration, chapters, declared license), oEmbed otherwise
+/// (title, channel, thumbnail). Network failures still yield a usable source.
+pub fn from_link(url: &str, key: Option<&str>) -> Result<SourceCandidate> {
+    let id = video_id(url).ok_or_else(|| anyhow!(crate::i18n::t("This is not a valid YouTube video link (expected youtube.com/watch?v=…, youtu.be/…, or /shorts/…).", "Este não é um link de vídeo do YouTube válido (esperado youtube.com/watch?v=…, youtu.be/… ou /shorts/…).")))?;
+    let q = PlannedQuery { category: "user footage".into(), query: String::new() };
+    if let Some(key) = key.filter(|k| !k.is_empty()) {
+        let v: Value = http()
+            .get(format!("{API}/videos"))
+            .query(&[("part", "snippet,contentDetails,status"), ("id", id.as_str()), ("key", key)])
+            .send()?
+            .json()?;
+        if api_error(&v).is_none() {
+            match v["items"].get(0) {
+                Some(item) => {
+                    let mut c = to_candidate("", item, &q);
+                    c.artist_match = 1.0;
+                    return Ok(c);
+                }
+                None => bail!(crate::i18n::t("YouTube says this video does not exist or is private.", "O YouTube informa que este vídeo não existe ou é privado.")),
+            }
+        }
+    }
+    let watch = format!("https://www.youtube.com/watch?v={id}");
+    let resp = http().get("https://www.youtube.com/oembed").query(&[("url", watch.as_str()), ("format", "json")]).send();
+    let (title, channel, thumb, note) = match resp {
+        Ok(r) if r.status().is_success() => {
+            let v: Value = r.json().unwrap_or(Value::Null);
+            (v["title"].as_str().map(String::from), v["author_name"].as_str().map(String::from), v["thumbnail_url"].as_str().map(String::from), None)
+        }
+        Ok(r) if r.status().as_u16() == 404 || r.status().as_u16() == 400 => bail!(crate::i18n::t("YouTube says this video does not exist or is private.", "O YouTube informa que este vídeo não existe ou é privado.")),
+        Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => (None, None, None, Some(crate::i18n::t("The owner disabled embedding for this video: preview only on YouTube.", "O dono desativou a incorporação deste vídeo: assista só no YouTube."))),
+        _ => (None, None, None, Some(crate::i18n::t("Could not reach YouTube to read the title.", "Não foi possível consultar o YouTube para ler o título."))),
+    };
+    let mut c = to_candidate("", &serde_json::json!({"id": id, "snippet": {"title": title.unwrap_or_else(|| format!("YouTube {id}")), "channelTitle": channel, "thumbnails": {"high": {"url": thumb.unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))}}}}), &q);
+    c.artist_match = 1.0;
+    c.height = None;
+    if let Some(n) = note {
+        c.validation = Some(n.into());
+    }
+    Ok(c)
+}
+
+/// Attach your own copy of the video file to a YouTube source so it can be processed.
+pub fn attach_file(c: &mut SourceCandidate, file: &str) {
+    c.local_path = Some(file.to_string());
+    c.processability = Processability::Processable;
+    c.rights = RightsStatus::UserProvided;
+    c.processability_reason = crate::i18n::t("Your own copy of this YouTube video — processed locally; the YouTube link is kept as the origin.", "Sua cópia deste vídeo do YouTube — processada localmente; o link do YouTube fica registrado como origem.").into();
 }
 
 /// ISO-8601 duration (PT1H2M3S) → seconds.
@@ -219,5 +292,15 @@ mod tests {
         assert_eq!(c[1].end, Some(760.0));
         assert_eq!(c[2].end, Some(900.0));
         assert!(parse_chapters("released 2:30 today", None).is_empty());
+    }
+    #[test]
+    fn ids() {
+        for u in ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ?t=10", "youtube.com/shorts/dQw4w9WgXcQ", "https://m.youtube.com/watch?feature=x&v=dQw4w9WgXcQ", "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=x", "https://www.youtube.com/live/dQw4w9WgXcQ"] {
+            assert_eq!(video_id(u).as_deref(), Some("dQw4w9WgXcQ"), "{u}");
+        }
+        assert!(video_id("https://www.youtube.com/@channel").is_none());
+        assert!(video_id("https://example.com/watch?v=dQw4w9WgXcQ").is_none());
+        assert!(is_youtube_url("https://youtu.be/x"));
+        assert!(!is_youtube_url("https://notyoutube.com/x"));
     }
 }

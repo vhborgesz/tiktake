@@ -3,7 +3,7 @@ import { api, onPipeline, type AppInfo, type AppSettings, type Highlight, type K
 import { resolveLang, setLang, t } from "./i18n";
 
 export const STAGES = [
-  "Searching for artist", "Discovering videos", "Validating sources", "Collecting authorized footage", "Analyzing footage",
+  "Searching for artist", "Discovering videos", "Validating sources", "Collecting footage", "Analyzing footage",
   "Detecting highlights", "Selecting best moments", "Creating clips", "Matching music", "Calculating Viral Score",
   "Exporting results", "Completed",
 ];

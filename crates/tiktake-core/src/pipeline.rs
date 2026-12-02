@@ -61,7 +61,7 @@ impl<'a> Reporter<'a> {
 fn safe_name(s: &str) -> String {
     let n: String = s.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let n = n.trim_matches('_').to_string();
-    if n.is_empty() { "artist".into() } else { n.chars().take(40).collect() }
+    if n.is_empty() { "take".into() } else { n.chars().take(40).collect() }
 }
 
 /// Run the full pipeline. Never panics on source failures; returns the final summary.
@@ -107,18 +107,23 @@ struct Collected {
 
 fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: &Cancel, started: chrono::DateTime<chrono::Local>) -> anyhow::Result<()> {
     let artist = opts.artist.trim().to_string();
-    if artist.is_empty() && opts.local_files.is_empty() {
-        anyhow::bail!(crate::i18n::t("Type an artist name (or add your own footage).", "Digite o nome de um artista (ou adicione seu próprio footage)."));
+    let has_own = !opts.local_files.is_empty() || !opts.direct_urls.is_empty() || !opts.youtube_sources.is_empty();
+    if artist.is_empty() && !has_own {
+        anyhow::bail!(crate::i18n::t("Type an artist name, or add your own files or links.", "Digite o nome de um artista ou adicione seus próprios arquivos ou links."));
     }
     let (min_d, max_d) = (opts.min_duration.clamp(3.0, 180.0), opts.max_duration.clamp(3.0, 180.0).max(opts.min_duration));
     ffmpeg::tools()?; // fail early with a clear message when FFmpeg is missing
 
     // 0 — Searching for artist (query planning)
+    if artist.is_empty() || opts.only_provided {
+        rep.stage(0, StageStatus::Skipped, None, crate::i18n::t("No artist: only your files and links are used", "Sem artista: só seus arquivos e links são usados"));
+    } else {
     rep.stage(0, StageStatus::Running, None, tr!("Planning searches for {artist}", "Planejando buscas para {artist}"));
     let year: i32 = started.format("%Y").to_string().parse().unwrap_or(2026);
     let plan = discovery::queries::build(&artist, &opts.categories, year);
     rep.log("info", tr!("{} targeted queries planned, e.g. \"{}\"", "{} buscas direcionadas planejadas, ex.: \"{}\"", plan.len(), plan.first().map(|p| p.query.as_str()).unwrap_or("")));
     rep.stage(0, StageStatus::Done, Some(1.0), tr!("{} targeted queries", "{} buscas direcionadas", plan.len()));
+    }
     cancel.check()?;
 
     // 1 — Discovering videos
@@ -131,7 +136,7 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
         use_archive: ctx.settings.use_archive,
         footage_dir: Some(ctx.settings.footage_dir.clone()),
     };
-    let report = discovery::discover(&artist, &opts.categories, &opts.direct_urls, &opts.local_files, &dcfg, cancel, |p, m| rep.stage(1, StageStatus::Running, Some(p), m))?;
+    let report = discovery::discover(&artist, &opts.categories, &opts.direct_urls, &opts.local_files, &opts.youtube_sources, opts.only_provided, &dcfg, cancel, |p, m| rep.stage(1, StageStatus::Running, Some(p), m))?;
     for n in &report.notes {
         rep.note(n.clone());
     }
@@ -149,10 +154,11 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
     for i in 0..cands.len() {
         cancel.check()?;
         let needs = matches!(cands[i].processability, Processability::Processable) || cands[i].platform == Platform::Youtube;
+        let own_file = cands[i].local_path.is_some();
         if needs {
             sources::validate(&mut cands[i], min_d);
             // Poster frame for the user's own files (remote sources carry their own thumbnail URL).
-            if cands[i].platform == Platform::LocalFile && cands[i].processability == Processability::Processable && cands[i].thumbnail.is_none() {
+            if own_file && cands[i].processability == Processability::Processable && cands[i].thumbnail.is_none() {
                 let src = PathBuf::from(cands[i].local_path.clone().unwrap_or_else(|| cands[i].url.clone()));
                 let thumb = ctx.cache_dir.join("thumbs").join(format!("{}.jpg", sources::stable_hash(&src.to_string_lossy())));
                 let _ = std::fs::create_dir_all(thumb.parent().unwrap());
@@ -161,8 +167,6 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
                     cands[i].thumbnail = Some(thumb.to_string_lossy().into());
                 }
             }
-        } else if cands[i].validation.is_none() {
-            cands[i].validation = Some(crate::i18n::t("Not validated: not authorized for processing.", "Não validado: sem autorização para processamento.").into());
         }
         rep.stage(2, StageStatus::Running, Some((i + 1) as f32 / n as f32), tr!("Validated {}", "Validado: {}", cands[i].title));
     }
@@ -171,28 +175,28 @@ fn run_inner(ctx: &Context, rep: &mut Reporter, opts: &GenerateOptions, cancel: 
     let _ = ctx.db.save_sources(&rep.run_id, &cands);
     (rep.emit)(PipelineEvent::Sources { run_id: rep.run_id.clone(), sources: cands.clone() });
     let count = |p: Processability| cands.iter().filter(|c| c.processability == p).count();
-    let (preview, unverified, unavailable) = (count(Processability::PreviewOnly), count(Processability::Unverified), count(Processability::Unavailable));
-    for c in cands.iter().filter(|c| c.processability == Processability::Unavailable && matches!(c.platform, Platform::LocalFile | Platform::DirectUrl)) {
+    let (preview, unavailable) = (count(Processability::PreviewOnly), count(Processability::Unavailable));
+    for c in cands.iter().filter(|c| c.processability == Processability::Unavailable && (matches!(c.platform, Platform::LocalFile | Platform::DirectUrl) || c.category == "user footage")) {
         rep.log("warn", format!("Skipped \"{}\": {}", c.title, c.validation.clone().unwrap_or_default()));
     }
-    rep.stage(2, StageStatus::Done, Some(1.0), tr!("{processable} processable · {preview} preview-only · {unverified} unverified · {unavailable} unavailable", "{processable} processáveis · {preview} só preview · {unverified} não verificadas · {unavailable} indisponíveis"));
+    rep.stage(2, StageStatus::Done, Some(1.0), tr!("{processable} processable · {preview} preview-only · {unavailable} unavailable", "{processable} processáveis · {preview} só preview · {unavailable} indisponíveis"));
 
     if processable == 0 {
         let preview = cands.iter().filter(|c| c.processability == Processability::PreviewOnly).count();
         let with_ts = cands.iter().filter(|c| !c.suggested_timestamps.is_empty()).count();
         rep.note(tr!(
-            "No authorized footage to process. {preview} source(s) are available for preview only{}. Add your own files or a licensed source to generate MP4 highlights.", "Nenhum footage autorizado para processar. {preview} fonte(s) disponível(is) só para preview{}. Adicione seus próprios arquivos ou uma fonte licenciada para gerar highlights em MP4.",
+            "No source offers a file that can be processed. {preview} source(s) are available for preview only{}: the platform does not provide the file. Add your own copy of the video (Your files, or attach it to the YouTube link) to generate MP4 takes.", "Nenhuma fonte oferece um arquivo que possa ser processado. {preview} fonte(s) disponível(is) só para preview{}: a plataforma não disponibiliza o arquivo. Adicione sua cópia do vídeo (Seus arquivos, ou anexe ao link do YouTube) para gerar takes em MP4.",
             if with_ts > 0 { tr!(" ({with_ts} with suggested timestamps from chapters)", " ({with_ts} com timestamps sugeridos pelos capítulos)") } else { String::new() }
         ));
         for i in 3..11 {
-            rep.stage(i, StageStatus::Skipped, None, crate::i18n::t("No authorized footage", "Nenhum footage autorizado"));
+            rep.stage(i, StageStatus::Skipped, None, crate::i18n::t("No processable file", "Nenhum arquivo processável"));
         }
         rep.stage(11, StageStatus::Done, Some(1.0), crate::i18n::t("Completed — sources listed for preview only", "Concluído — fontes listadas só para preview"));
         return Ok(());
     }
 
-    // 3 — Collecting authorized footage
-    rep.stage(3, StageStatus::Running, Some(0.0), crate::i18n::t("Collecting authorized files", "Coletando arquivos autorizados"));
+    // 3 — Collecting footage
+    rep.stage(3, StageStatus::Running, Some(0.0), crate::i18n::t("Collecting files", "Coletando arquivos"));
     let queue = sources::priority_queue(&cands, opts.max_sources.max(1));
     let mut collected: Vec<Collected> = Vec::new();
     let qn = queue.len().max(1) as f32;
@@ -466,35 +470,156 @@ fn write_manifest(dir: &Path, s: &RunSummary, hls: &[Highlight]) -> anyhow::Resu
 }
 
 /// Re-render one highlight with a different framing (e.g. tracked ↔ fit-blur).
-pub fn rerender(db: &Db, h: &Highlight, mode: CropMode, max_h: u32, cancel: &Cancel, progress: impl FnMut(f32)) -> anyhow::Result<Highlight> {
-    let src = Path::new(&h.source_path);
-    let a = analysis::analyze(src, 9.0 / 16.0, cancel, |_| {})?;
-    let aspect = h.width as f64 / h.height.max(1) as f64;
-    let plan = crop::plan(&a, h.start, h.end, aspect, max_h, Some(mode));
-    let out = Path::new(&h.file_path).with_file_name(format!(
-        "{}_{}.mp4",
-        Path::new(&h.file_path).file_stem().unwrap().to_string_lossy(),
-        match mode { CropMode::Tracked => "tracked", CropMode::FitBlur => "fit", CropMode::Native => "native" }
-    ));
-    render::render(
-        &RenderJob { source: src, start: h.start, duration: h.end - h.start, plan: &plan, audio_mode: AudioMode::Original, source_has_audio: a.info.has_audio, source_fps: a.info.fps, music: None, output: &out },
-        cancel,
-        progress,
-    )?;
-    let mut n = h.clone();
-    n.id = uuid::Uuid::new_v4().to_string();
-    n.file_path = out.to_string_lossy().into();
-    n.crop_mode = plan.mode;
-    n.crop_note = plan.note.clone();
-    n.width = plan.out_w;
-    n.height = plan.out_h;
-    n.created_at = chrono::Local::now().to_rfc3339();
-    let thumb = Path::new(&n.file_path).parent().unwrap().join(".thumbs").join(Path::new(&n.file_path).with_extension("jpg").file_name().unwrap());
-    if render::thumbnail(&out, (n.duration * 0.3).min(3.0), &thumb).is_ok() {
-        n.thumb_path = Some(thumb.to_string_lossy().into());
+/// What to do with a re-rendered take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeTarget {
+    /// Replace the take (same id; the old file is removed after the new one is written).
+    Replace,
+    /// Keep the original and add the result as a new take in the same run.
+    New,
+}
+
+/// Re-render a take of `base`'s source between `start` and `end` (seconds in the source),
+/// optionally forcing a framing mode. Only the selected range is analysed, then the window
+/// is scored again (Viral Score, tags, music) so the take stays consistent with its content.
+#[allow(clippy::too_many_arguments)]
+pub fn render_take(db: &Db, base: &Highlight, start: f64, end: f64, mode: Option<CropMode>, max_h: u32, target: TakeTarget, cancel: &Cancel, mut progress: impl FnMut(f32)) -> anyhow::Result<Highlight> {
+    let src = Path::new(&base.source_path);
+    if !src.is_file() {
+        anyhow::bail!("{}", tr!("The source video is no longer at {}. Move it back or process it again.", "O vídeo de origem não está mais em {}. Coloque-o de volta ou processe de novo.", src.display()));
     }
-    db.save_highlight(&n)?;
-    Ok(n)
+    let info = ffmpeg::probe(src)?;
+    let start = (start * 100.0).round() / 100.0;
+    let end = ((end.min(info.duration)) * 100.0).round() / 100.0;
+    if start < 0.0 || end - start < 1.0 {
+        anyhow::bail!(crate::i18n::t("A take must be at least 1 second long and inside the video.", "Um take precisa ter pelo menos 1 segundo e estar dentro do vídeo."));
+    }
+    if end - start > 600.0 {
+        anyhow::bail!(crate::i18n::t("A take can be at most 10 minutes long.", "Um take pode ter no máximo 10 minutos."));
+    }
+    let aspect = base.width as f64 / base.height.max(1) as f64;
+    let a = analysis::analyze_range(src, aspect, Some(((start - 0.5).max(0.0), (end + 0.5).min(info.duration))), cancel, |p| progress(p * 0.3))?;
+    let plan = crop::plan(&a, start, end, aspect, max_h, mode);
+    let style = VisualStyle::Auto;
+    let (mut m, _rejected, _) = highlights::evaluate(&a, start, end, style);
+    m.vertical_fit = if plan.mode == CropMode::FitBlur { 0.55 } else { plan.coverage };
+    let tracks = db.tracks().unwrap_or_default();
+    let recs = music::recommend(&m, end - start, style, &tracks, 3);
+    let user_source = matches!(base.source_platform, Platform::LocalFile | Platform::DirectUrl | Platform::Youtube);
+    let (score, comps, why) = viral::score(&m, if user_source { 1.0 } else { 0.8 }, recs.first().map(|r| r.match_score));
+
+    let run_items = db.highlights(Some(&base.run_id)).unwrap_or_default();
+    let index = match target {
+        TakeTarget::Replace => base.index,
+        TakeTarget::New => run_items.iter().map(|h| h.index).max().unwrap_or(0) + 1,
+    };
+    let dir = Path::new(&base.file_path).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let stem = format!("TikTake_{}_{:02}_{}-{}", safe_name(&base.artist), index, fmt_ts(start).replace(':', ""), fmt_ts(end).replace(':', ""));
+    let mut out = dir.join(format!("{stem}.mp4"));
+    let mut n = 2;
+    while out.exists() {
+        out = dir.join(format!("{stem}_v{n}.mp4"));
+        n += 1;
+    }
+    let r = render::render(
+        &RenderJob { source: src, start, duration: end - start, plan: &plan, audio_mode: AudioMode::Original, source_has_audio: info.has_audio, source_fps: info.fps, music: None, output: &out },
+        cancel,
+        |p| progress(0.3 + p * 0.68),
+    );
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&out);
+        return Err(e);
+    }
+    let out_info = ffmpeg::probe(&out).ok();
+    let mut h = base.clone();
+    if target == TakeTarget::New {
+        h.id = uuid::Uuid::new_v4().to_string();
+        h.ai_note = None;
+    }
+    h.index = index;
+    h.start = start;
+    h.end = end;
+    h.duration = out_info.as_ref().map(|i| i.duration).unwrap_or(end - start);
+    h.file_path = out.to_string_lossy().into();
+    h.width = out_info.as_ref().map(|i| i.width).unwrap_or(plan.out_w);
+    h.height = out_info.as_ref().map(|i| i.height).unwrap_or(plan.out_h);
+    h.crop_mode = plan.mode;
+    h.crop_note = plan.note.clone();
+    h.viral_score = score;
+    h.score_breakdown = comps;
+    h.justification = why;
+    h.music = recs;
+    h.tags = highlights::tags_for(&m);
+    h.metrics = m;
+    h.created_at = chrono::Local::now().to_rfc3339();
+    let thumb_dir = dir.join(".thumbs");
+    let _ = std::fs::create_dir_all(&thumb_dir);
+    let thumb = thumb_dir.join(out.with_extension("jpg").file_name().unwrap());
+    h.thumb_path = render::thumbnail(&out, (h.duration * 0.3).min(3.0), &thumb).is_ok().then(|| thumb.to_string_lossy().into());
+    db.save_highlight(&h)?;
+    if target == TakeTarget::New {
+        if let Ok(Some(mut run)) = db.run(&base.run_id) {
+            run.highlights = db.highlights(Some(&base.run_id)).map(|v| v.len()).unwrap_or(run.highlights + 1);
+            let _ = db.save_run(&run);
+        }
+    }
+    if target == TakeTarget::Replace && base.file_path != h.file_path {
+        let _ = std::fs::remove_file(&base.file_path);
+        if let Some(t) = &base.thumb_path {
+            let _ = std::fs::remove_file(t);
+        }
+    }
+    progress(1.0);
+    Ok(h)
+}
+
+/// Create a take by hand from a source of a run (your own start / end).
+#[allow(clippy::too_many_arguments)]
+pub fn manual_take(db: &Db, output_root: &str, run_id: &str, artist: &str, src: &SourceCandidate, orientation: Orientation, start: f64, end: f64, max_h: u32, cancel: &Cancel, progress: impl FnMut(f32)) -> anyhow::Result<Highlight> {
+    let path = src.local_path.clone().filter(|p| Path::new(p).is_file()).ok_or_else(|| {
+        anyhow::anyhow!(crate::i18n::t("This source has no local file yet. Takes can be cut from your files, attached copies, or sources that were downloaded in the run.", "Esta fonte ainda não tem arquivo local. Takes podem ser cortados dos seus arquivos, de cópias anexadas ou de fontes baixadas na execução."))
+    })?;
+    // Put manual takes next to the run's other takes, or in a folder of their own.
+    let existing = db.highlights(Some(run_id)).unwrap_or_default();
+    let dir = existing.first().and_then(|h| Path::new(&h.file_path).parent().map(Path::to_path_buf)).unwrap_or_else(|| {
+        PathBuf::from(output_root).join(safe_name(if artist.is_empty() { "footage" } else { artist })).join(chrono::Local::now().format("%Y-%m-%d_%H-%M-%S_manual").to_string())
+    });
+    std::fs::create_dir_all(&dir)?;
+    let (w, h) = match orientation { Orientation::Horizontal => (1920, 1080), Orientation::Square => (1080, 1080), Orientation::Vertical => (1080, 1920) };
+    let base = Highlight {
+        id: uuid::Uuid::new_v4().to_string(),
+        run_id: run_id.into(),
+        index: 0,
+        artist: artist.into(),
+        source_id: src.id.clone(),
+        source_title: src.title.clone(),
+        source_url: src.url.clone(),
+        source_platform: src.platform,
+        source_path: path,
+        start,
+        end,
+        duration: end - start,
+        file_path: dir.join("manual.mp4").to_string_lossy().into(),
+        thumb_path: None,
+        width: w,
+        height: h,
+        crop_mode: CropMode::Native,
+        crop_note: None,
+        viral_score: 0,
+        score_breakdown: vec![],
+        justification: String::new(),
+        ai_note: None,
+        music: vec![],
+        tags: vec![],
+        metrics: WindowMetrics::default(),
+        created_at: String::new(),
+    };
+    render_take(db, &base, start, end, None, max_h, TakeTarget::New, cancel, progress)
+}
+
+/// Alternative framing of an existing take, added next to it.
+pub fn rerender(db: &Db, h: &Highlight, mode: CropMode, max_h: u32, cancel: &Cancel, progress: impl FnMut(f32)) -> anyhow::Result<Highlight> {
+    render_take(db, h, h.start, h.end, Some(mode), max_h, TakeTarget::New, cancel, progress)
 }
 
 /// Analyse audio files in the configured music folder that are not in the library yet.

@@ -1,4 +1,6 @@
-//! CONVERT & DOWNLOAD: video → MP4 (H.264/AAC), video → MP3, batch queue, ZIP export.
+//! CONVERT: video → MP4 (H.264/AAC), video → MP3, audio → MP4 (still image or
+//! generated background, optional waveform), batch queue, ZIP export.
+//! Inputs are local files, or media URLs resolved by [`crate::media_url`].
 //! Independent from the highlight generator.
 
 use crate::ffmpeg::{self, s, Cancel};
@@ -12,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub enum ConvertKind {
     Mp4,
     Mp3,
+    /// Audio (MP3, WAV, M4A…) → MP4 with a still image (or the default background).
+    AudioToMp4,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,11 +42,20 @@ pub struct ConvertJob {
     pub quality: Quality,
     /// MP3 bitrate in kbps (128/192/256/320).
     pub bitrate: u32,
+    /// AudioToMp4: output width (height comes from `height`). None = 1920.
+    pub width: Option<u32>,
+    /// AudioToMp4: cover / background image. None = TikTake's default background.
+    pub image: Option<String>,
+    /// AudioToMp4: draw an animated waveform over the background.
+    pub waveform: bool,
+    /// Media URL to fetch first (direct file, Internet Archive or Wikimedia Commons).
+    /// When set, `input` is filled with the downloaded file.
+    pub input_url: Option<String>,
 }
 
 impl Default for ConvertJob {
     fn default() -> Self {
-        Self { id: String::new(), input: String::new(), kind: ConvertKind::Mp4, output_dir: String::new(), file_name: None, height: None, fps: None, quality: Quality::High, bitrate: 320 }
+        Self { id: String::new(), input: String::new(), kind: ConvertKind::Mp4, output_dir: String::new(), file_name: None, height: None, fps: None, quality: Quality::High, bitrate: 320, width: None, image: None, waveform: false, input_url: None }
     }
 }
 
@@ -62,7 +75,7 @@ pub fn output_path(job: &ConvertJob) -> PathBuf {
         .unwrap_or_else(|| Path::new(&job.input).file_stem().and_then(|s| s.to_str()).unwrap_or("output").to_string());
     let stem = sanitize(&stem);
     let ext = match job.kind {
-        ConvertKind::Mp4 => "mp4",
+        ConvertKind::Mp4 | ConvertKind::AudioToMp4 => "mp4",
         ConvertKind::Mp3 => "mp3",
     };
     let dir = PathBuf::from(&job.output_dir);
@@ -87,7 +100,10 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
     if !input.is_file() {
         bail!(crate::i18n::t("input file not found", "arquivo de entrada não encontrado"));
     }
-    let info = ffmpeg::probe(input).context(crate::i18n::t("cannot read input", "não foi possível ler a entrada"))?;
+    let info = ffmpeg::probe(input).map_err(|_| anyhow::anyhow!(crate::i18n::t("This file is not a readable audio or video file (damaged, incomplete or unsupported format).", "Este arquivo não é um áudio ou vídeo legível (danificado, incompleto ou formato não suportado).")))?;
+    if info.duration <= 0.05 {
+        bail!(crate::i18n::t("The file has no playable duration (empty or incomplete).", "O arquivo não tem duração reproduzível (vazio ou incompleto)."));
+    }
     std::fs::create_dir_all(&job.output_dir).context(crate::i18n::t("cannot create destination folder", "não foi possível criar a pasta de destino"))?;
     let out = output_path(job);
     let tmp = out.with_extension(format!("part.{}", out.extension().unwrap().to_string_lossy()));
@@ -121,9 +137,43 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
             };
             args.extend([s("-map"), s("0:v:0"), s("-map"), s("0:a:0?"), s("-vf"), vf.join(","), s("-c:v"), s("libx264"), s("-preset"), s("medium"), s("-crf"), s(crf), s("-c:a"), s("aac"), s("-b:a"), s("192k"), s("-movflags"), s("+faststart"), s("-f"), s("mp4")]);
         }
+        ConvertKind::AudioToMp4 => {
+            if !info.has_audio {
+                bail!(crate::i18n::t("This file has no audio track to put in the video.", "Este arquivo não tem faixa de áudio para colocar no vídeo."));
+            }
+            let w = job.width.unwrap_or(1920).clamp(320, 3840) / 2 * 2;
+            let h = job.height.unwrap_or(1080).clamp(320, 3840) / 2 * 2;
+            let still = tmp.with_extension("still.png");
+            match job.image.as_deref().filter(|p| !p.trim().is_empty()) {
+                Some(img) => compose_cover(Path::new(img), w, h, &still)?,
+                None => default_background(w, h, &still)?,
+            }
+            let fps = if job.waveform { 24 } else { 6 };
+            args = vec![s("-loop"), s("1"), s("-framerate"), fps.to_string(), s("-i"), still.to_string_lossy().into(), s("-i"), job.input.clone()];
+            if job.waveform {
+                let wh = (h as f32 * 0.24) as u32 / 2 * 2;
+                args.extend([
+                    s("-filter_complex"),
+                    format!("[1:a:0]aformat=channel_layouts=mono,showwaves=s={w}x{wh}:mode=cline:scale=sqrt:draw=full:colors=0xff2d3d:rate={fps},format=yuva420p,colorchannelmixer=aa=0.85[wv];[0:v][wv]overlay=0:(main_h-overlay_h)/2:format=auto,format=yuv420p[v]"),
+                    s("-map"), s("[v]"),
+                ]);
+            } else {
+                args.extend([s("-map"), s("0:v"), s("-vf"), s("format=yuv420p"), s("-tune"), s("stillimage")]);
+            }
+            let crf = match job.quality {
+                Quality::High => "20",
+                Quality::Balanced => "24",
+                Quality::Small => "28",
+            };
+            args.extend([
+                s("-map"), s("1:a:0"), s("-c:v"), s("libx264"), s("-preset"), s("veryfast"), s("-crf"), s(crf), s("-r"), fps.to_string(),
+                s("-c:a"), s("aac"), s("-b:a"), s("192k"), s("-t"), format!("{:.3}", info.duration), s("-shortest"), s("-movflags"), s("+faststart"), s("-f"), s("mp4"),
+            ]);
+            note = Some(tr!("{w}×{h} · {}", "{w}×{h} · {}", if job.image.as_deref().map(|s| !s.is_empty()).unwrap_or(false) { crate::i18n::t("your image", "sua imagem") } else { crate::i18n::t("default background", "fundo padrão") }) + if job.waveform { crate::i18n::t(" · animated waveform", " · ondas sonoras animadas") } else { "" });
+        }
         ConvertKind::Mp3 => {
             if !info.has_audio {
-                bail!(crate::i18n::t("input has no audio stream", "a entrada não tem stream de áudio"));
+                bail!(crate::i18n::t("This video has no audio track, so there is nothing to convert to MP3.", "Este vídeo não tem faixa de áudio, então não há o que converter para MP3."));
             }
             let br = match job.bitrate {
                 128 | 192 | 256 | 320 => job.bitrate,
@@ -139,13 +189,44 @@ pub fn run_job(job: &ConvertJob, cancel: &Cancel, progress: impl FnMut(f32)) -> 
     }
     args.push(tmp.to_string_lossy().into());
     let r = ffmpeg::run_with_progress(&args, info.duration, cancel, progress);
+    let _ = std::fs::remove_file(tmp.with_extension("still.png"));
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    // Never report an empty or unreadable file as a success.
+    let ok = ffmpeg::probe(&tmp).map(|i| i.duration > 0.05 && (i.has_audio || i.has_video)).unwrap_or(false);
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        bail!(crate::i18n::t("FFmpeg finished but the output is not a valid media file.", "O FFmpeg terminou, mas a saída não é um arquivo de mídia válido."));
+    }
     std::fs::rename(&tmp, &out)?;
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     Ok(JobResult { output: out.to_string_lossy().into(), size, note })
+}
+
+/// TikTake's default background: a soft red glow on near-black, rendered once.
+pub fn default_background(w: u32, h: u32, out: &Path) -> Result<()> {
+    let glow = "pow(max(0\\,1-hypot(X-W*0.5\\,(Y-H*0.58)*1.25)/(W*0.62))\\,2.2)";
+    let vf = format!("geq=r='11+95*{glow}':g='11+16*{glow}':b='15+24*{glow}',noise=alls=3:allf=u");
+    ffmpeg::run_simple(&[s("-f"), s("lavfi"), s("-i"), format!("color=c=black:s={w}x{h}:d=1,format=rgb24"), s("-vf"), vf, s("-frames:v"), s("1"), out.to_string_lossy().into()])
+}
+
+/// Fit the user's image inside the frame over a blurred, darkened copy of itself.
+pub fn compose_cover(img: &Path, w: u32, h: u32, out: &Path) -> Result<()> {
+    if !img.is_file() {
+        bail!(crate::i18n::t("The selected image was not found.", "A imagem selecionada não foi encontrada."));
+    }
+    let info = ffmpeg::probe(img).ok().filter(|i| i.has_video && i.width > 0);
+    if info.is_none() {
+        bail!(crate::i18n::t("The selected image could not be read (use JPG, PNG or WEBP).", "Não foi possível ler a imagem selecionada (use JPG, PNG ou WEBP)."));
+    }
+    let fc = format!(
+        "[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},gblur=sigma=40,eq=brightness=-0.18:saturation=1.1[bg];\
+         [0:v]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,format=rgb24"
+    );
+    ffmpeg::run_simple(&[s("-i"), img.to_string_lossy().into(), s("-filter_complex"), fc, s("-frames:v"), s("1"), out.to_string_lossy().into()])
+        .context(crate::i18n::t("could not prepare the image", "não foi possível preparar a imagem"))
 }
 
 /// Zip files (stored names are de-duplicated). Video is already compressed: store, don't deflate.
@@ -189,4 +270,29 @@ pub fn zip_files(files: &[PathBuf], dest: &Path, cancel: &Cancel, mut progress: 
     z.finish()?;
     std::fs::rename(&tmp, dest)?;
     Ok(std::fs::metadata(dest)?.len())
+}
+
+/// Run a job whose input may be a URL: resolve it (see [`crate::media_url`]),
+/// download to `cache_dir`, convert, then delete the temporary download.
+/// `progress(fraction, stage)` — stage is "download" or "convert".
+pub fn run_job_any(job: &ConvertJob, cache_dir: &Path, cancel: &Cancel, mut progress: impl FnMut(f32, &str)) -> Result<JobResult> {
+    let Some(url) = job.input_url.as_deref().filter(|u| !u.trim().is_empty()) else {
+        return run_job(job, cancel, |p| progress(p, "convert"));
+    };
+    progress(0.0, "download");
+    let want = if job.kind == ConvertKind::Mp4 { crate::media_url::Want::Video } else { crate::media_url::Want::Audio };
+    let m = crate::media_url::resolve(url, want)?;
+    let file = crate::media_url::download(&m, &cache_dir.join("url-downloads"), cancel, &mut |p| progress(p * 0.5, "download"))?;
+    let mut j = job.clone();
+    j.input = file.to_string_lossy().into_owned();
+    if j.file_name.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        let t = m.title.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(m.title.clone());
+        j.file_name = Some(t);
+    }
+    let r = run_job(&j, cancel, |p| progress(0.5 + p * 0.5, "convert"));
+    let _ = std::fs::remove_file(&file);
+    let mut r = r?;
+    let src = tr!("Source: {} ({})", "Origem: {} ({})", m.page_url, m.note);
+    r.note = Some(match r.note { Some(n) => format!("{n} · {src}"), None => src });
+    Ok(r)
 }

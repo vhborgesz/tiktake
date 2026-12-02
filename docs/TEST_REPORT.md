@@ -8,12 +8,13 @@ Data: 2026-12-02 · Ambiente: contêiner Linux x86_64 (sem GPU), Rust 1.97, Node
 
 | Área | Resultado |
 |---|---|
-| Testes unitários (`cargo test --workspace`) | **13/13 passam** |
-| Type-check + bundle do frontend (`npm run build`) | OK (JS 250 kB / 76 kB gzip) |
+| Testes unitários (`cargo test --workspace`) | **15/15 passam** |
+| Type-check + bundle do frontend (`npm run build`) | OK (JS 303 kB / 94 kB gzip; `check-i18n`: 355 textos) |
 | Crate desktop (`cargo build -p tiktake`) | Compila sem warnings |
 | App real (debug) sob Xvfb, fluxo GENERATE → RESULTS → CONVERT | OK, ver §3 |
 | Build Windows (GitHub Actions, `windows-latest`) | **OK**: testes, frontend, FFmpeg e instaladores NSIS/MSI ([run 46901999831](https://github.com/vhborgesz/tiktake/actions/runs/46901999831)) |
 | Formato 16:9, interface pt-BR, teste da chave do YouTube | OK, ver §7 |
+| Nova política (sem bloqueio por licença), links do YouTube, editor de takes, conversores MP3↔MP4 e por URL | OK, ver §8 (com as limitações de rede deste ambiente indicadas lá) |
 
 ## 1. Testes unitários
 
@@ -115,6 +116,52 @@ Conduzido com `xdotool` no binário real, sem dados simulados. Configuração de
 
 Textos gerados antes de trocar o idioma (notas e justificativas) continuam no idioma em que foram criados. Rótulos de score, tags e categorias são traduzidos na exibição, então funcionam também para highlights antigos.
 
+## 8. Terceira rodada: nova política de processamento, links do YouTube, editor de takes e conversores
+
+Todos os testes usam mídia sintética de `testdata/` e o binário real (CLI e app Tauri debug sob Xvfb 1440×900).
+
+**Política / fontes**
+
+| Caso | Resultado |
+|---|---|
+| Descoberta "Grateful Dead" no Internet Archive | Quase todos os itens viraram *Processável*; *Indisponível* só para itens sem arquivo de vídeo. Licença aparece como informação; espelhos viram nota |
+| Arquivos locais | Processados sem nenhuma checagem de licença; selo "Sua fonte" |
+| CLI sem artista, `--youtube LINK::arquivo` | 2 takes 1920×1080; o link vira fonte processável com o arquivo anexado |
+| Link do YouTube sem arquivo | *Só preview*, com o motivo. O YouTube está bloqueado pelo proxy deste ambiente, então o oEmbed **não foi testado ao vivo**; o caminho de falha de rede funcionou ("Não foi possível consultar o YouTube…") |
+| Link do TikTok | *Só preview*, com mensagem específica da plataforma |
+| App: tela Gerar sem artista, link do YouTube + *Anexar arquivo* → GERAR | Pipeline completo (etapa "Buscando artista" pulada), 2 takes, card com selos PROCESSÁVEL + SUA FONTE |
+
+**Editor de takes**
+
+| Caso | Resultado |
+|---|---|
+| CLI `edit-take` substituindo 40–52,5 s | Take re-renderizado com 12,50 s exatos, arquivo antigo removido |
+| CLI `edit-take --new` 60–75 s | Novo take #3 |
+| Take de 0,5 s | Recusado: "Um take precisa ter pelo menos 1 segundo." |
+| App: *Cortar take* no card da fonte, início 0:45 / fim 0:58 digitados, *Criar take* | Take #03 00:45–00:58, 13,0 s, 1920×1080, pontuado (Viral Score 55) e listado em Resultados |
+| Análise por trecho vs. análise completa no mesmo intervalo | Métricas idênticas (consistência, hook, qualidade) |
+| App: painel do take | Botões *Editar corte*, *Salvar MP4…*, *Abrir no editor*, *Mostrar na pasta* presentes |
+
+**Conversores**
+
+| Caso | Resultado |
+|---|---|
+| MP3 → MP4 1920×1080, fundo padrão | MP4 H.264/AAC, 60 s, 1,8 MB, em ~6 s |
+| MP3 → MP4 1080×1920 com ondas sonoras | 11,5 MB, ~29 s (ondas renderizadas a 24 fps; conferido visualmente) |
+| MP3 → MP4 1080×1080 com imagem | Imagem centralizada sobre cópia desfocada dela mesma |
+| Imagem inválida | "Não foi possível ler a imagem selecionada (use JPG, PNG ou WEBP)." |
+| Vídeo → MP3 192 kbps | MP3 válido + aviso de que a fonte tem ~131 kbps |
+| URL `commons.wikimedia.org/wiki/File:Example.ogg` → MP3 | Baixado, convertido, nota com origem e licença (CC BY-SA 3.0) |
+| URL direta `upload.wikimedia.org/…/Example.ogg` → MP3 | Baixado e convertido; nota "Link direto de arquivo…" |
+| URL do YouTube | Mensagem: o YouTube não oferece o arquivo pela API oficial; alternativa YouTube Studio + arquivo local |
+| `youtu.be/abc`, link do Instagram, texto "nada" | Mensagens específicas (não é vídeo / plataforma / link inválido) |
+| URL de item do Internet Archive | Resolvido para o MP3 do item; o **download** foi bloqueado pelo proxy deste ambiente (servidores `ia*.us.archive.org`), e a mensagem final foi "Não foi possível baixar o arquivo (…). Verifique a conexão…". Nenhum arquivo parcial ficou para trás |
+| App: aba MP3 → MP4, arquivo + imagem escolhidos pelo diálogo, Converter, *Salvar como…* | MP4 de 2,9 MB, nota "1920×1080 · sua imagem"; a cópia salva é idêntica byte a byte |
+| App: aba Vídeo → MP3, *Por link*, YouTube → *Verificar link* | Mensagem específica + botão "Usar um arquivo do computador" |
+| App: *Por link*, Commons → *Verificar link* → *Adicionar à fila* → Converter | Cartão com origem, tipo, tamanho e licença; na segunda tentativa a Wikimedia respondeu HTTP 429 (limite de requisições, depois de vários testes seguidos), e o app mostrou o erro depois das novas tentativas, sem travar |
+
+Testes unitários: 15 (novo: validação de links do conversor sem rede).
+
 ## Limitações conhecidas
 
 * **Presença do artista** é estimada (pixels com tom de pele, saliência e metadados da fonte). Não há reconhecimento facial de identidade, então o app não garante que a pessoa no quadro é o artista.
@@ -122,9 +169,11 @@ Textos gerados antes de trocar o idioma (notas e justificativas) continuam no id
 * **Categorias musicais** são heurísticas a partir de BPM, energia, brilho, graves e dinâmica, não um classificador treinado. O BPM de faixas com tempo ambíguo (trap em "half-time") pode sair dobrado ou pela metade.
 * **Viral Score** é uma estimativa interna de retenção; não prevê views.
 * **Licença do Internet Archive** é a declarada por quem enviou e não pode ser verificada pelo app.
+* **YouTube**: o arquivo do vídeo não pode ser obtido por meio oficial. Para processar um vídeo do YouTube, anexe a sua cópia (ex.: download do seu vídeo no YouTube Studio). O oEmbed (título sem chave) não pôde ser testado ao vivo neste ambiente.
+* **Conversão por URL** só funciona quando a fonte entrega o arquivo (link direto, Commons, Internet Archive). Páginas de streaming não são suportadas.
 * **Preview de vídeo local no Linux**: o WebKitGTK precisa do plugin GStreamer para `asset://` (o Tauri o baixa em `tauri dev`/`tauri build`). No teste sob Xvfb com binário debug, os vídeos não tocaram dentro do app (os posters, sim). No Windows (WebView2) essa limitação não existe, mas isso ainda não foi verificado em uma máquina Windows.
 * **Desempenho**: a análise é single-thread por vídeo e decodifica a 4 fps em 256 px (2 fps acima de 20 min, 1 fps acima de 1 h). Vídeos longos levam alguns minutos.
 
 ## Capturas de tela
 
-Tiradas do app real durante os testes das §3 e §7 (mídia sintética): [`docs/screenshots/`](screenshots/). As capturas `08`–`10` mostram a interface em pt-BR e os cortes 16:9. A captura de Settings é anterior à correção do tema dos `<select>` (§4.6). As capturas de Generate, pipeline e Results usam o build debug. O build release (`tauri build --no-bundle`) também foi aberto e carregou o frontend embutido sem servidor de desenvolvimento.
+Tiradas do app real durante os testes das §3 e §7 (mídia sintética): [`docs/screenshots/`](screenshots/). As capturas `08`–`10` mostram a interface em pt-BR e os cortes 16:9; `11`–`13` mostram o conversor MP3 → MP4, o editor de takes e um link do YouTube com arquivo anexado (§8). A captura de Settings é anterior à correção do tema dos `<select>` (§4.6). As capturas de Generate, pipeline e Results usam o build debug. O build release (`tauri build --no-bundle`) também foi aberto e carregou o frontend embutido sem servidor de desenvolvimento.
